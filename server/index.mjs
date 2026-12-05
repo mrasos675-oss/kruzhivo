@@ -1,3 +1,6 @@
+import { originalSupport, documentConnection, pdfReading } from '../public/document-transfer.js';
+import { documentLengthError } from '../shared/document-limits.mjs';
+import { sourceSetKey } from '../shared/run-sources.mjs';
 import { createUploadParts } from './upload-parts.mjs';
 import { documentTypes, originalExtension } from './document-upload.mjs';
 import { nextStage, resumeRun, stageLeaseMs } from './run-stages.mjs';
@@ -65,7 +68,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
   const envConnection = process.env.LLM_PROVIDER ? { provider: process.env.LLM_PROVIDER, baseUrl: process.env.LLM_BASE_URL, protocol: process.env.LLM_PROTOCOL || 'chat-completions', model: process.env.LLM_MODEL || '', jsonMode: process.env.LLM_JSON_MODE !== 'false' } : null;
   let connection = normalizeConnection(initialConnection || (!hosted && envConnection) || (initialKey ? legacyConnection(initialModel) : emptyConnection()), { allowEmptyModel: true }); const jobs = new Map();
   // An interrupted process never leaves a run looking as if it were still running.
-  if (!hosted) await store.change(db => { for (const d of db.documents) for (const r of d.runs) if (r.status === 'running') { finishInterrupted(r, 'failed', 'Сервер перезапущен. Частичные результаты сохранены; создайте новый запуск.'); } });
+  if (!hosted) await store.change(db => { for (const d of db.documents) for (const r of d.runs) if (r.status === 'running') { finishInterrupted(r, 'failed', 'Сервер перезапущен. Создайте новый запуск.'); } });
   const expertReview=createExpertReview(reviewStore||store,actorId,{trainingReader});
   const queueOptions = queueExpert && {
     expertId: 'account:' + queueExpert.id,
@@ -74,7 +77,10 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
   };
 
   const uploadParts = suppliedOriginals?.parts || createUploadParts((()=>{const parts = new Map();return {put:async(k,v)=>parts.set(k,v),get:async k=>parts.get(k),del:async k=>parts.delete(k)};})(), originals);
-  async function documentText(b) { if (!b.uploadId) return string(b.text, Number.MAX_SAFE_INTEGER, 'Текст документа'); const entry = await originals.prepared(b.uploadId); if (b.text !== undefined && b.text !== entry.text) throw fail('Текст отличается от подготовленного документа.',400); return entry.text; }
+  async function documentText(b) { if (!b.uploadId) { const error = documentLengthError(b.text); if (error) throw fail(error,400); return b.text; } const entry = await originals.prepared(b.uploadId); if (b.text !== undefined && b.text !== entry.text) throw fail('Текст отличается от подготовленного документа.',400); const incompletePdf = entry.pdfPages?.some(page => page.start === page.end);
+    if (incompletePdf && b.transferMode !== 'original') throw fail(pdfReading(entry.pdfPages),400);
+    if (incompletePdf && !entry.text.trim()) return entry.text;
+    const error = documentLengthError(entry.text); if (error) throw fail(error,400); return entry.text; }
 
   async function queueForExpert(d, v, r, comment) {
     if (!queueOptions) throw fail('Общий кабинет эксперта пока недоступен. Повторите позже.', 503);
@@ -127,16 +133,32 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
     const { r, v } = structuredClone(locate(await store.read(), runId)); const key = runKey, selectedModel = r.model;
     permit ||= r.permit;
     let pending=false;
+    const diagnostics = [...(r.providerDiagnostics || [])];
+    const contexts = new Map();
     const update = async (stage, status, patch = {}) => { if (r.mode === 'api' && status === 'running' && (key !== apiKey || !sameDestination(r.connection || connection, connection) || credentials && !(await credentials.valid()))) throw fail('Подключение отключено или заменено. Проверьте настройки API.', 401); return store.change(db => { const current = locate(db, runId).r; if (current.status !== 'running'||lease&&current.execution?.token!==lease) throw fail('Запуск остановлен.', 409); Object.assign(current, patch); current.stages[stage] = status; current.stageTimes ||= {}; current.stageTimes[stage] ||= {}; if (status === 'running') current.stageTimes[stage].startedAt ||= now(); else current.stageTimes[stage].finishedAt = now(); }); };
     try {
       if(permit&&credentials?.touch)await credentials.touch(permit);
-      const signal = hosted ? AbortSignal.any([controller.signal, AbortSignal.timeout(dispatchStep?210000:280000)]) : controller.signal;
+      const signal = hosted ? AbortSignal.any([controller.signal, AbortSignal.timeout(dispatchStep?250000:280000)]) : controller.signal;
       await pipeline(r, v.text, {
+        original: r.documentTransfer?.mode === 'original' ? { fileName: v.original.fileName, mediaType: documentTypes[originalExtension(v.original)], pages: v.original.pdfPages, base64: (await originals.read(v)).toString('base64') } : undefined,
         singleStage:!!dispatchStep, key, model: selectedModel, connection: r.connection || connection, signal, fetcher,
-        onAttempt: hosted ? (stage, attempt) => {
-          if (attempt.code || attempt.httpStatus >= 400) console.warn('kruzhivo: provider attempt failed', { runId, stage, ...attempt });
-        } : undefined
+        onAttempt: (stage, event) => {
+          const previous = contexts.get(stage) || {};
+          const context = { ...(event.phase === 'connection_wait' ? {} : previous), ...event };
+          contexts.set(stage, context);
+          if (event.phase === 'text_fragment') {
+            const first = diagnostics.findLast(row => row.stage === stage && row.attempt === context.attempt && row.phase === 'first_text');
+            if (first) first.lastFragmentAt = event.at;
+            return;
+          }
+          if (!event.phase) return;
+          const row = { ...context, runId, stage };
+          if (event.phase === 'first_text') row.lastFragmentAt = event.at;
+          diagnostics.push(row);
+          if (hosted) console.info('kruzhivo: provider diagnostic', row);
+        }
       }, update);
+      await store.change(db => { locate(db, runId).r.providerDiagnostics = diagnostics; });
       if(dispatchStep&&nextStage(r)){
         await store.change(db=>{const current=locate(db,runId).r;if(current.status!=='running'||current.execution?.token!==lease)throw fail('Запуск остановлен.',409);current.execution={token:null,expiresAt:Date.now()+90000};});
         await dispatchStep(runId);pending=true;return;
@@ -149,8 +171,12 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         return { d, r: current, v };
       });
     }
-    catch (e) { await store.change(db => { const x = locate(db, runId).r; if (x.status === 'running'&&(!lease||x.execution?.token===lease||x.execution?.token===null)) { finishInterrupted(x, 'failed', e.name === 'TimeoutError' ? 'Превышено время ожидания этапа. Завершённые этапы сохранены; можно продолжить проверку.' : e.status ? e.message : 'Проверка прервана. Завершённые этапы сохранены; можно продолжить проверку.'); } }); }
-    finally { jobs.delete(runId); if(permit&&!pending&&(locate(await store.read(),runId).r.status!=='running'))await credentials.release(permit); if(!pending)await saveRunResult(runId); }
+    catch (e) { await store.change(db => { const x = locate(db, runId).r; if (x.status === 'running'&&(!lease||x.execution?.token===lease||x.execution?.token===null)) { finishInterrupted(x, 'failed', e.name === 'TimeoutError' ? 'Превышено время ожидания этапа. Можно продолжить проверку.' : e.status ? e.message : 'Проверка прервана. Можно продолжить проверку.'); } }); }
+    finally {
+      try {
+        if (!pending) await store.change(db => { locate(db, runId).r.providerDiagnostics = diagnostics; });
+      } catch { console.error('kruzhivo: diagnostics save failed', { runId, phase: 'diagnostics_save_failed' }); }
+      jobs.delete(runId); if(permit&&!pending&&(locate(await store.read(),runId).r.status!=='running'))await credentials.release(permit); if(!pending)await saveRunResult(runId); }
   }
   const canEditSources=()=>account?account.role==='expert':!hosted||access?.canManage===true;
   const availableSources=async(workspace)=>{
@@ -195,7 +221,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       const expertMatch=p.match(/^\/api\/expert-cases\/([a-f0-9-]{36})(?:\/(accept|invite|start|messages|draft|sign|new-draft|conclusions\/([0-9]+)\.docx))?$/);
       if(expertMatch){const [,caseId,action,number]=expertMatch;
         if(req.method==='GET'&&!action)return json(res,200,await expertReview.get(caseId));
-        if(req.method==='GET'&&number){const c=await expertReview.get(caseId),bytes=expertDocx(c,Number(number));res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','Content-Disposition':'attachment; filename="expert-conclusion-v'+number+'.docx"'});return res.end(bytes);}
+        if(req.method==='GET'&&number){const c=await expertReview.get(caseId),bytes=expertDocx(c,Number(number));res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','Content-Disposition':expertConclusionDisposition(c,number)});return res.end(bytes);}
         if(req.method==='POST'||req.method==='PUT'){const b=await jsonBody(req);const result=action==='accept'?await expertReview.accept(caseId,b.token,account?{...b.profile,name:account.displayName,accountId:account.id,username:account.username}:b.profile):action==='invite'?await expertReview.invite(caseId):action==='start'?await expertReview.start(caseId):action==='messages'?await expertReview.message(caseId,b.text):action==='draft'?await expertReview.save(caseId,b.text,b.revision,!!history):action==='sign'?await expertReview.sign(caseId,b.revision,!!history,b.text):action==='new-draft'?await expertReview.newDraft(caseId):null;if(result){
           if(result.history){
             const {runId, conclusion}=result.history;
@@ -265,6 +291,10 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         const metadata = b.source || 'region' in b || 'municipality' in b ? npaMetadata(b) : null;
         const territory = metadata ? [metadata.region, metadata.municipality].filter(Boolean).join(', ') : optional(b.territory, 200);
         const d = { id: id(), ...(metadata && { npaMetadata: metadata }), kind: b.kind || null, level: b.level || null, territory: territory || null, name: string(b.name, 500, 'Название'), sample: b.text===SAMPLE_TEXT||b.text===CLEAN_TEXT||b.text?.includes('УЧЕБНЫЙ ПРИМЕР. Не является действующим нормативным правовым актом.')===true, createdAt: now(), versions: [v], runs: [] };
+        if (b.transferMode !== undefined && !['original','text'].includes(b.transferMode)) throw fail('Выберите способ передачи документа.',400);
+        if (b.transferMode === 'original' && !b.uploadId) throw fail('Для передачи оригинала загрузите файл.',400);
+        if (b.transferMode === 'original') { const entry = await originals.prepared(b.uploadId); const support = originalSupport(documentConnection(connection,entry.fileName), entry.fileName); if (!support.supported) throw fail(support.message,400); }
+        v.transferMode = b.transferMode || 'text';
         await originals.attach(b.uploadId, v);
         try { await store.change(db => { db.documents.unshift(d); }); } catch (error) { await originals.discard(v); throw error; }
         return json(res, 201, { id: d.id });
@@ -281,6 +311,10 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         const b = await jsonBody(req), doc = findDoc(await store.read(), m[1]);
         const v = version(await documentText(b), doc.versions.length + 1, optional(b.fileName, 250) || 'Вставленный текст');
         v.comment = optional(b.comment, 2000);
+        if (b.transferMode !== undefined && !['original','text'].includes(b.transferMode)) throw fail('Выберите способ передачи документа.',400);
+        if (b.transferMode === 'original' && !b.uploadId) throw fail('Для передачи оригинала загрузите файл.',400);
+        if (b.transferMode === 'original') { const entry = await originals.prepared(b.uploadId); const support = originalSupport(documentConnection(connection,entry.fileName), entry.fileName); if (!support.supported) throw fail(support.message,400); }
+        v.transferMode = b.transferMode || 'text';
         await originals.attach(b.uploadId, v);
         try { await store.change(db => { const d = findDoc(db, m[1]); v.number = d.versions.length + 1; d.versions.push(v); }); } catch (error) { await originals.discard(v); throw error; }
         return json(res, 201, { id: v.id });
@@ -292,6 +326,18 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         const original = m[3] === 'original';
         const bytes = original ? await originals.read(v) : Buffer.from(v.text);
         const name = original ? v.original.fileName : d.name + '-v' + v.number + '.txt';
+        if (original && v.original.extension === 'pdf' && url.searchParams.get('inline') === '1') {
+          // A PDF viewer can request each byte range independently, including from the final page.
+          const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+          const start = range ? Number(range[1]) : 0;
+          const end = range?.[2] ? Math.min(Number(range[2]),bytes.length-1) : bytes.length-1;
+          if (start > end || start >= bytes.length) { res.writeHead(416,{'Content-Range':'bytes */'+bytes.length}); return res.end(); }
+          res.writeHead(range?206:200,{'Content-Type':'application/pdf','Content-Disposition':'inline','Cache-Control':'private, no-store','Accept-Ranges':'bytes',...(range && {'Content-Range':'bytes '+start+'-'+end+'/'+bytes.length})});
+          const {Readable}=await import('node:stream');
+          const {pipeline}=await import('node:stream/promises');
+          async function* chunks(){for(let pos=start;pos<=end;pos+=65536)yield bytes.subarray(pos,Math.min(end+1,pos+65536));}
+          return await pipeline(Readable.from(chunks()),res);
+        }
         res.writeHead(200, { 'Content-Type': original ? documentTypes[originalExtension(v.original)] : 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="document-v${v.number}.${original ? originalExtension(v.original) : 'txt'}"; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'no-store' });
         return res.end(bytes);
       }
@@ -303,8 +349,16 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         if (b.mode === 'api') normalizeConnection(connection);
         const runKey = apiKey, runConnection = structuredClone(connection);
         const sourceSnapshot=await availableSources();
+        if(b.mode==='api'&&b.sourceSetKey!==undefined&&b.sourceSetKey!==sourceSetKey(sourceSnapshot))throw fail('Набор источников изменился. Вернитесь к предыдущему шагу и проверьте актуальный перечень перед запуском.',409);
         const permit=b.mode==='api'&&credentials?.reserve?await credentials.reserve():null;
-        let r;try{r = await store.change(db => { const d = findDoc(db, m[1]); if (d.runs.some(x => x.status === 'running')) throw fail('Для этого документа уже выполняется проверка.', 409); const v = d.versions.find(x => x.id === b.versionId); if (!v) throw fail('Версия не найдена.', 404); if (b.mode === 'demo') demoAnalysisCheck(v.text); const r = newRun(d, v, b.mode, sourceSnapshot, db.examples, runConnection.model); r.authorSnapshot=db.profile?Object.fromEntries(['fullName','organization','department','position'].map(k=>[k,db.profile[k]||''])):null; if (b.mode === 'api') { r.connection = runConnection; r.aiPolicy = policySnapshot(runConnection); r.aiPolicy.snapshotOrigin = 'captured_at_creation'; } d.runs.push(r); return r; });}catch(error){if(permit)await credentials.release(permit);throw error;}
+        let r;try{r = await store.change(db => { const d = findDoc(db, m[1]); if (d.runs.some(x => x.status === 'running')) throw fail('Для этого документа уже выполняется проверка.', 409); const v = d.versions.find(x => x.id === b.versionId); if (!v) throw fail('Версия не найдена.', 404); const transferMode = b.transferMode || v.transferMode || 'text';
+        if (!['original','text'].includes(transferMode)) throw fail('Выберите способ передачи документа.',400);
+        if (v.original?.pdfPages?.some(page=>page.start===page.end) && transferMode!=='original') throw fail(pdfReading(v.original.pdfPages),400);
+        if (transferMode === 'original') { const selected=documentConnection(connection,v.original?.fileName);
+          if(selected.model!==connection.model && b.documentModel!==selected.model)throw fail('Подтвердите модель для передачи PDF: '+selected.model,400);
+          runConnection.model=selected.model;
+          if (b.mode !== 'api' || !v.original) throw fail('Оригинал доступен только для проверки загруженного файла моделью.',400); const support = originalSupport(runConnection,v.original.fileName); if (!support.supported) throw fail(support.message,400); }
+        if (b.mode === 'demo') demoAnalysisCheck(v.text); const r = newRun(d, v, b.mode, sourceSnapshot, db.examples, runConnection.model); r.documentTransfer={mode:transferMode,...(transferMode==='original'?{fileName:v.original.fileName,sha256:v.original.sha256,...(v.original.pdfPages && {pageCount:v.original.pdfPages.length})}: {})}; if(transferMode==='original')r.limitations.push('Оригинал передаётся модели вместе с извлечённым текстом для сверки цитат. Цитаты, не найденные в извлечённом тексте, требуют ручной сверки.'); r.authorSnapshot=db.profile?Object.fromEntries(['fullName','organization','department','position'].map(k=>[k,db.profile[k]||''])):null; if (b.mode === 'api') { r.connection = runConnection; r.aiPolicy = policySnapshot(runConnection); r.aiPolicy.snapshotOrigin = 'captured_at_creation'; } d.runs.push(r); return r; });}catch(error){if(permit)await credentials.release(permit);throw error;}
         if(dispatchStep)await store.change(db=>{const current=locate(db,r.id).r;current.orchestration='staged-v1';current.permit=permit;current.execution={token:null,expiresAt:Date.now()+90000};});
         await saveSubmission(r.id);
         if (history && schedule) schedule(publishHistory(r.id));
@@ -314,7 +368,8 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       if(req.method==='GET'&&m){
         const {r}=locate(await store.read(),m[1]);
         const {permit,execution,...publicRun}=r;
-        return json(res,200,{id:r.id,status:r.status,stages:r.stages,stageTimes:r.stageTimes,finishedAt:r.finishedAt,error:r.error,...(r.status==='running'?{}:{run:publicRun})});
+        const documentProgress=r.documentProgress&&Object.fromEntries(['phase','completedParts','totalParts','processedCharacters','totalCharacters'].map(k=>[k,r.documentProgress[k]]));
+        return json(res,200,{id:r.id,status:r.status,stages:r.stages,stageTimes:r.stageTimes,documentProgress,finishedAt:r.finishedAt,error:r.error,...(r.status==='running'?{}:{run:publicRun})});
       }
       m = p.match(/^\/api\/runs\/([^/]+)\/(advance|resume)$/);
       if(req.method==='POST'&&m){
@@ -336,7 +391,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         return json(res,202,{id:resumed.id});
       }
       m = p.match(/^\/api\/runs\/([^/]+)\/cancel$/);
-      if (req.method === 'POST' && m) { jobs.get(m[1])?.abort(); await store.change(db => { const r = locate(db, m[1]).r; if (r.status !== 'running') throw fail('Этот запуск уже завершён.', 409); finishInterrupted(r, 'cancelled', 'Запуск остановлен специалистом. Завершённые этапы сохранены.'); }); return json(res, 200, { ok: true }); }
+      if (req.method === 'POST' && m) { jobs.get(m[1])?.abort(); await store.change(db => { const r = locate(db, m[1]).r; if (r.status !== 'running') throw fail('Этот запуск уже завершён.', 409); finishInterrupted(r, 'cancelled', 'Запуск остановлен специалистом.'); }); return json(res, 200, { ok: true }); }
       m = p.match(/^\/api\/runs\/([^/]+)\/findings\/([^/]+)$/);
       if (req.method === 'PUT' && m) {
         const b = await jsonBody(req); if (!['confirmed', 'modified', 'rejected', 'pending'].includes(b.status)) throw fail('Некорректный статус решения.', 400);
@@ -370,12 +425,12 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         return json(res,200,graph);
       }
       const manifestMatch=p.match(/^\/api\/runs\/([^/]+)\/manifest\.json$/);
-      if(req.method==='GET'&&manifestMatch){const {r,v}=locate(await store.read(),manifestMatch[1]);res.setHeader('Content-Disposition','attachment; filename="run-manifest.json"');return json(res,200,{runId:r.id,mode:r.mode,createdAt:r.createdAt,documentHash:v.hash,document:v.text,provisionGraph:r.provisionGraph||null,author:r.authorSnapshot||null,connection:r.connection||null,policy:r.aiPolicy||null,sources:r.sources,examples:r.examples,inputs:r.aiInputs||[],trace:r.aiTrace||[],notice:r.mode==='demo'?'Подготовленный сценарий: провайдер не использовался.':'Снимок запуска. Повторный запрос модели может дать другой результат.'});}
+      if(req.method==='GET'&&manifestMatch){const {r,v}=locate(await store.read(),manifestMatch[1]);res.setHeader('Content-Disposition','attachment; filename="run-manifest.json"');return json(res,200,{runId:r.id,mode:r.mode,createdAt:r.createdAt,documentHash:r.documentTransfer?.sha256||v.hash,documentTransfer:r.documentTransfer||{mode:'text'},document:v.text,provisionGraph:r.provisionGraph||null,author:r.authorSnapshot||null,connection:r.connection||null,policy:r.aiPolicy||null,sources:r.sources,examples:r.examples,inputs:r.aiInputs||[],trace:r.aiTrace||[],notice:r.mode==='demo'?'Подготовленный сценарий: провайдер не использовался.':'Снимок запуска. Повторный запрос модели может дать другой результат.'});}
       if (req.method === 'POST' && p === '/api/examples') { const b = await jsonBody(req); if (b.manual === true) { if (account && account.role !== 'expert') throw fail('Добавлять ручные примеры может эксперт.', 403); const e = manualExample(b, account); await store.change(db => { db.examples.unshift(e); }); return json(res, 201, { id: e.id }); } const e = await store.change(db => { const { r, d, v } = locate(db, b.runId); const f = r.findings.find(f => f.id === b.findingId); if (f && b.revision != null && b.revision !== f.decision.revision) throw fail('Решение изменено. Обновите страницу перед сохранением примера.', 409); if (!f || !['confirmed','modified'].includes(f.decision.status)) throw fail('Сначала подтвердите находку и сохраните решение.', 400); const e = { id: id(), title: CATALOG.factors.find(c => c.id === f.factorId).title, quote: f.quote, explanation: f.decision.explanation || f.explanation, proposal: proposalForDecision(f), applicability: b.applicability ? string(b.applicability, 3000, 'Применимость') : 'Требует проверки специалистом', sourceIds: f.basis.map(b => b.sourceId), origin: `${d.name} · v.${v.number} · №${r.number}`, author: 'Специалист', createdAt: now(), active: true, verified: false }; db.examples.unshift(e); return e; }); return json(res, 201, { id: e.id }); }
       m = p.match(/^\/api\/examples\/([^/]+)$/);
       if (req.method === 'PATCH' && m) { const b = await jsonBody(req); await store.change(db => { const e = db.examples.find(x => x.id === m[1]); if (!e) throw fail('Пример не найден.', 404); if ('explanation' in b) { e.explanation = string(b.explanation, 10000, 'Объяснение'); e.verified = false; } if ('sourceIds' in b) { if (!Array.isArray(b.sourceIds) || b.sourceIds.length > 20 || b.sourceIds.some(id => !db.sources.some(s => s.id === id))) throw fail('Некорректные источники примера.', 400); e.sourceIds = [...new Set(b.sourceIds)]; e.verified = false; } if ('applicability' in b) { e.applicability = string(b.applicability, 3000, 'Применимость'); e.verified = false; } if ('active' in b) e.active = b.active === true; if (b.verified === false) e.verified = false; if (b.verified === true) { if (!e.sourceIds.length || e.sourceIds.some(id => !db.sources.some(s => s.id === id && s.verified && s.active))) throw fail('Для подтверждения примера нужны связанные проверенные источники.', 400); e.verified = true; } }); return json(res, 200, { ok: true }); }
       if (p.startsWith('/api/')) throw fail('Действие не найдено.', 404);
-      const files = { '/shared/freshness.mjs':['../shared/freshness.mjs','text/javascript; charset=utf-8'], '/npa-intake.js':['npa-intake.js','text/javascript; charset=utf-8'], '/app-render.js':['app-render.js','text/javascript; charset=utf-8'], '/action-help.js':['action-help.js','text/javascript; charset=utf-8'], '/provision-map.js':['provision-map.js','text/javascript; charset=utf-8'], '/document-kinds.js':['document-kinds.js','text/javascript; charset=utf-8'], '/legal-reference.js':['legal-reference.js','text/javascript; charset=utf-8'], '/legal-base.js':['legal-base.js','text/javascript; charset=utf-8'], '/portal.css':['portal.css','text/css; charset=utf-8'], '/report.css':['report.css','text/css; charset=utf-8'], '/shared/report-view.mjs':['../shared/report-view.mjs','text/javascript; charset=utf-8'], '/portal-router.js':['portal-router.js','text/javascript; charset=utf-8'], '/accessibility.js':['accessibility.js','text/javascript; charset=utf-8'], '/expert-editor.js':['expert-editor.js','text/javascript; charset=utf-8'], '/quote-pairs.js':['quote-pairs.js','text/javascript; charset=utf-8'], '/shared/provision-graph.mjs':['../shared/provision-graph.mjs','text/javascript; charset=utf-8'], '/shared/report-format.mjs':['../shared/report-format.mjs','text/javascript; charset=utf-8'], '/shared/document-structure.mjs':['../shared/document-structure.mjs','text/javascript; charset=utf-8'], '/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'], '/portal-illustration.svg':['portal-illustration.svg','image/svg+xml'], '/landing-hero.webp':['landing-hero.webp','image/webp'], '/landing-mission.webp':['landing-mission.webp','image/webp'], '/landing-how.webp':['landing-how.webp','image/webp'], '/landing-features.webp':['landing-features.webp','image/webp'], '/landing-start.webp':['landing-start.webp','image/webp'], '/login-illustration.webp':['login-illustration.webp','image/webp'], '/demo-official.svg':['demo-official.svg','image/svg+xml'], '/demo-expert.svg':['demo-expert.svg','image/svg+xml'], '/landing.js':['landing.js','text/javascript; charset=utf-8'], '/profile.js':['profile.js','text/javascript; charset=utf-8'], '/samples.js':['samples.js','text/javascript; charset=utf-8'], '/login.js':['login.js','text/javascript; charset=utf-8'], '/expert-showcase.js': ['expert-showcase.js','text/javascript; charset=utf-8'], '/cabinets.js': ['cabinets.js','text/javascript; charset=utf-8'], '/transparency.js': ['transparency.js', 'text/javascript; charset=utf-8'], '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/review.mjs': ['../shared/review.mjs', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'], '/fonts/InterTight.ttf': ['fonts/InterTight.ttf', 'font/ttf'] };
+      const files = { '/run-sources.js':['run-sources.js','text/javascript; charset=utf-8'], '/shared/run-sources.mjs':['../shared/run-sources.mjs','text/javascript; charset=utf-8'], '/shared/freshness.mjs':['../shared/freshness.mjs','text/javascript; charset=utf-8'], '/document-transfer.js':['document-transfer.js','text/javascript; charset=utf-8'], '/shared/document-limits.mjs':['../shared/document-limits.mjs','text/javascript; charset=utf-8'], '/npa-intake.js':['npa-intake.js','text/javascript; charset=utf-8'], '/app-render.js':['app-render.js','text/javascript; charset=utf-8'], '/action-help.js':['action-help.js','text/javascript; charset=utf-8'], '/provision-map.js':['provision-map.js','text/javascript; charset=utf-8'], '/document-kinds.js':['document-kinds.js','text/javascript; charset=utf-8'], '/legal-reference.js':['legal-reference.js','text/javascript; charset=utf-8'], '/legal-base.js':['legal-base.js','text/javascript; charset=utf-8'], '/portal.css':['portal.css','text/css; charset=utf-8'], '/report.css':['report.css','text/css; charset=utf-8'], '/shared/report-view.mjs':['../shared/report-view.mjs','text/javascript; charset=utf-8'], '/portal-router.js':['portal-router.js','text/javascript; charset=utf-8'], '/accessibility.js':['accessibility.js','text/javascript; charset=utf-8'], '/expert-editor.js':['expert-editor.js','text/javascript; charset=utf-8'], '/quote-pairs.js':['quote-pairs.js','text/javascript; charset=utf-8'], '/shared/provision-graph.mjs':['../shared/provision-graph.mjs','text/javascript; charset=utf-8'], '/shared/report-format.mjs':['../shared/report-format.mjs','text/javascript; charset=utf-8'], '/shared/document-structure.mjs':['../shared/document-structure.mjs','text/javascript; charset=utf-8'], '/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'], '/portal-illustration.svg':['portal-illustration.svg','image/svg+xml'], '/landing-hero.webp':['landing-hero.webp','image/webp'], '/landing-mission.webp':['landing-mission.webp','image/webp'], '/landing-how.webp':['landing-how.webp','image/webp'], '/landing-features.webp':['landing-features.webp','image/webp'], '/landing-start.webp':['landing-start.webp','image/webp'], '/login-illustration.webp':['login-illustration.webp','image/webp'], '/demo-official.svg':['demo-official.svg','image/svg+xml'], '/demo-expert.svg':['demo-expert.svg','image/svg+xml'], '/landing.js':['landing.js','text/javascript; charset=utf-8'], '/profile.js':['profile.js','text/javascript; charset=utf-8'], '/samples.js':['samples.js','text/javascript; charset=utf-8'], '/login.js':['login.js','text/javascript; charset=utf-8'], '/expert-showcase.js': ['expert-showcase.js','text/javascript; charset=utf-8'], '/cabinets.js': ['cabinets.js','text/javascript; charset=utf-8'], '/transparency.js': ['transparency.js', 'text/javascript; charset=utf-8'], '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/review.mjs': ['../shared/review.mjs', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'], '/fonts/InterTight.ttf': ['fonts/InterTight.ttf', 'font/ttf'] };
       if(!files[p]&&/^\/(?:login|register|restore|gov|expert|notifications|profile|help|sources|samples|privacy|terms|app)(?:\/|$)/.test(p))files[p]=['index.html','text/html; charset=utf-8'];
       if (!files[p] || !['GET', 'HEAD'].includes(req.method)) throw fail('Страница не найдена.', 404);
       const [file, type] = files[p]; res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' }); res.end(req.method === 'HEAD' ? undefined : await readFile(join(root, 'public', file)));
@@ -392,3 +447,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   app.server.on('error', e => { console.error(e.code === 'EADDRINUSE' ? 'Порт занят. Укажите другой PORT в .env.' : 'Не удалось запустить локальный сервер.'); process.exitCode = 1; });
 }
 
+
+function expertConclusionDisposition(c,number){
+  const clean=value=>String(value||'').normalize('NFC').replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g,' ').replace(/\s+/gu,' ').trim().replace(/[. ]+$/u,'');
+  const title=Array.from(clean(c.document?.name)).slice(0,70).join('');
+  const id=clean(c.id);
+  const name=['Заключение',title,'дело '+id,'v'+Number(number)].filter(Boolean).join(' — ')+'.docx';
+  return 'attachment; filename="conclusion-'+id+'-v'+Number(number)+'.docx"; filename*=UTF-8\'\''+encodeURIComponent(name).replace(/['()*]/g,ch=>'%'+ch.charCodeAt(0).toString(16).toUpperCase());
+}

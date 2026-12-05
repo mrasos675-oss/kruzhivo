@@ -1,6 +1,6 @@
 // Project-authored operational guidance, paraphrased from the reviewed Drive materials.
 // Teaching materials are methodology, never automatically accepted legal authority.
-export const POLICY_VERSION = 'kruzhivo-review-2026-11-20-v6';
+export const POLICY_VERSION = 'kruzhivo-review-2026-12-05-v7';
 export const METHOD_REFERENCES = [
   { id: 'project-flow', title: 'КружИИво — цепочка проверки', url: 'https://drive.google.com/file/d/1cWiTJ-_kGg1l1bDIYJ83qeSDYh7qoTZv/view', scope: 'Роли и решение специалиста' },
   { id: 'project-description', title: 'КружИИво — понятное описание приложения', url: 'https://drive.google.com/file/d/1djnBWY-wKhL_1z35GjCNnqENyhi8pyZi/view', scope: 'Источники, примеры и воспроизводимость' },

@@ -1,3 +1,4 @@
+import { includedSources } from '../shared/run-sources.mjs';
 import { buildProvisionGraph } from '../shared/provision-graph.mjs';
 import { mkdir, readFile, writeFile, rename, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -10,7 +11,7 @@ export const now = () => new Date().toISOString();
 export const hash = s => createHash('sha256').update(s).digest('hex');
 export function version(text, number = 1, fileName = 'Вставленный текст') { return { id: id(), number, text, hash: hash(text), fileName, createdAt: now() }; }
 export function newRun(doc, v, mode, sources, examples, model) {
-  const active = sources.filter(s => s.active && s.verified && s.text && s.revision);
+  const active = includedSources(sources);
   const sourceIds = new Set(active.map(s => s.id));
   return { id: id(), docId: doc.id, versionId: v.id, number: doc.runs.filter(r => r.versionId === v.id).length + 1, mode, model: mode === 'demo' ? 'Подготовленный пример' : model, createdAt: now(), status: 'running', stages: { analyst: 'queued', reviewer: 'queued', editor: 'queued' }, findings: [], provisionGraph: typeof v.text==='string'?buildProvisionGraph(v.text):null, coverage: [], limitations: [CATALOG.note, ...(!active.length ? ['Проверенные нормативные источники не предоставлены. Правовые основания требуют проверки.'] : [])], sources: structuredClone(active), examples: structuredClone(examples.filter(e => e.active && e.verified && e.sourceIds?.length && e.sourceIds.every(s => sourceIds.has(s)))) };
 }

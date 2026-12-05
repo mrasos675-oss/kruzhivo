@@ -1,4 +1,3 @@
-import * as blob from '@vercel/blob';
 import { randomBytes, createHash, createHmac, scrypt as derive, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { fail } from './files.mjs';
@@ -20,7 +19,7 @@ export function parseAccounts(value){
   for(const a of rows){if(!a||typeof a.id!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(a.id)||typeof a.username!=='string'||!/^[a-z0-9._-]{1,64}$/.test(a.username)||!['official','expert','admin'].includes(a.role)||typeof a.displayName!=='string'||a.displayName.length>200||!/^[a-f0-9]{32,128}$/.test(a.salt||'')||!/^[a-f0-9]{64}$/.test(a.passwordHash||'')||ids.has(a.id)||names.has(a.username))throw fail('Вход временно недоступен.',503);ids.add(a.id);names.add(a.username);}
   return rows;
 }
-export function createAccountAuth(master,accounts,storage=blob,{redis=null,demoEnabled=false,demoAccount=(rows,role)=>rows.find(a=>a.role===role)}={}){
+export function createAccountAuth(master,accounts,storage,{redis=null,demoEnabled=false,demoAccount=(rows,role)=>rows.find(a=>a.role===role)}={}){
  const rows=parseAccounts(accounts),tokenFrom=header=>header?.split(';').map(s=>s.trim()).find(s=>s.startsWith(COOKIE+'='))?.slice(COOKIE.length+1);
  const path=token=>'auth/sessions/'+createHmac('sha256',master).update(token).digest('hex')+'.json';
  const attemptPath=ip=>'auth/attempts/'+createHmac('sha256',master).update(ip).digest('hex')+'.json';

@@ -1,4 +1,3 @@
-import * as blob from '@vercel/blob';
 import { randomUUID } from 'node:crypto';
 import { sealKey, openKey } from './cloud-security.mjs';
 import { emptyConnection, normalizeConnection } from './providers.mjs';
@@ -11,7 +10,7 @@ const readOptions = { access:'private', useCache:false };
 const writeOptions = { access:'private', addRandomSuffix:false, contentType:'application/json', cacheControlMaxAge:0 };
 const conflict = e => ['BlobPreconditionFailedError','BlobAlreadyExistsError'].includes(e.name);
 
-export function createSharedConnection(master, storage=blob) {
+export function createSharedConnection(master, storage) {
   async function load({conditional=false}={}) {
     const result=await storage.get(path,readOptions);
     if (!result || result.statusCode===404) return { state:{usage:[]}, etag:null };

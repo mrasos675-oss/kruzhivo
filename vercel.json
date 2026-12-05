@@ -9,7 +9,7 @@
   "functions": {
     "api/index.mjs": {
       "maxDuration": 300,
-      "includeFiles": "node_modules/{@sparticuz/chromium/bin/**,pagedjs/dist/paged.polyfill.min.js,@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2}"
+      "includeFiles": "node_modules/{pdfjs-dist/legacy/build/pdf.worker.mjs,@sparticuz/chromium/bin/**,pagedjs/dist/paged.polyfill.min.js,@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2}"
     }
   },
   "rewrites": [

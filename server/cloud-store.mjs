@@ -1,5 +1,5 @@
 import { createUploadParts } from './upload-parts.mjs';
-import { documentFormat, documentTypes, decodeUpload, extractDocument, originalPath } from './document-upload.mjs';
+import { documentFormat, documentTypes, decodeUpload, prepareDocument, originalPath } from './document-upload.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { seed } from './store.mjs';
 import { fail } from './files.mjs';
@@ -84,16 +84,16 @@ export function createCloudStore(workspace, master, storage, { initialDb = seed,
       const db=snapshot||await this.read();
       if(!db.documents.some(d=>d.runs.some(r=>r.status==='running'&&Date.now()>(r.execution?.expiresAt||Date.parse(r.createdAt)+300000))))return db;
       return this.change(db => { for (const d of db.documents) for (const r of d.runs) if (r.status === 'running' && Date.now() > (r.execution?.expiresAt||Date.parse(r.createdAt)+300000)) {
-        r.status = 'failed'; r.error = 'Проверка прервана или превысила время выполнения. Завершённые этапы сохранены. Можно продолжить с прерванного этапа.'; r.finishedAt = new Date().toISOString();
+        r.status = 'failed'; r.error = 'Проверка прервана или превысила время выполнения. Можно продолжить с прерванного этапа.'; r.finishedAt = new Date().toISOString();
         for (const stage of Object.keys(r.stages)) { if (r.stages[stage] === 'running') r.stages[stage] = 'failed'; else if (r.stages[stage] === 'queued') r.stages[stage] = 'not_started'; }
       } return db; });
     },
     originals: {
       async prepare(fileName, base64) {
         const extension = documentFormat(fileName), bytes = decodeUpload(base64);
-        const text = await extractDocument(bytes, fileName), uploadId = randomUUID();
-        await storage.put(prefix + `pending/${uploadId}.json`, JSON.stringify({ fileName, extension, base64, text, at: Date.now() }), { ...writeOptions, ttlDays: 1, allowOverwrite: false });
-        return { text, fileName, uploadId, size: bytes.length };
+        const prepared = await prepareDocument(bytes, fileName), uploadId = randomUUID();
+        await storage.put(prefix + `pending/${uploadId}.json`, JSON.stringify({ fileName, extension, base64, ...prepared, at: Date.now() }), { ...writeOptions, ttlDays: 1, allowOverwrite: false });
+        return { ...prepared, fileName, uploadId, size: bytes.length };
       },
       async prepared(uploadId) {
         if (!/^[a-f0-9-]{36}$/.test(uploadId)) throw fail('Некорректный файл.', 400);
@@ -113,7 +113,7 @@ export function createCloudStore(workspace, master, storage, { initialDb = seed,
         if (entry.text !== version.text) throw fail('Текст отличается от документа. Загрузите файл ещё раз.', 400);
         const bytes = Buffer.from(entry.base64, 'base64'), fileId = randomUUID();
         await storage.put(prefix + `originals/${fileId}.${entry.extension || 'docx'}`, bytes, { ...writeOptions, contentType: documentTypes[entry.extension || 'docx'], allowOverwrite: false });
-        version.original = { fileId, extension: entry.extension || 'docx', fileName: entry.fileName, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }; version.fileName = entry.fileName;
+        version.original = { ...(entry.pdfPages && { pdfPages: entry.pdfPages }), fileId, extension: entry.extension || 'docx', fileName: entry.fileName, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }; version.fileName = entry.fileName;
         await storage.del(pendingPath);
       },
       async discard(version) { if (version.original) await storage.del(prefix + 'originals/' + originalPath(version.original)); },
