@@ -1,3 +1,4 @@
+import { originalPath } from './document-upload.mjs';
 import {createHash} from 'node:crypto';
 import {demoProfileFor} from './profile.mjs';
 
@@ -23,7 +24,7 @@ export async function recoverGithubHistory({storage,master,token,account,request
   if(!d?.id||!v?.id||typeof v.text!=='string'||hash(v.text)!==v.hash)throw unavailable();
   if(!documents.has(d.id))documents.set(d.id,{id:d.id,name:d.name,kind:d.kind||null,sample:false,createdAt:v.createdAt,versions:[],runs:[]});
   const doc=documents.get(d.id);if(!doc.versions.some(x=>x.id===v.id))doc.versions.push(structuredClone(v));
-  if(e.data.originalDocxBase64&&v.original){const bytes=Buffer.from(e.data.originalDocxBase64,'base64');if(hash(bytes)!==v.original.sha256||bytes.length!==v.original.size)throw unavailable();originals.set(v.original.fileId,bytes);}
+  if((e.data.originalBase64||e.data.originalDocxBase64)&&v.original){const bytes=Buffer.from(e.data.originalBase64||e.data.originalDocxBase64,'base64');if(hash(bytes)!==v.original.sha256||bytes.length!==v.original.size)throw unavailable();originals.set(originalPath(v.original),bytes);}
  }
  for(const e of events.filter(e=>e.type==='result')){
   const d=documents.get(e.data?.documentId),r=e.data?.run;
@@ -54,7 +55,7 @@ export async function recoverGithubHistory({storage,master,token,account,request
  state.db.archiveRecovery={source:'review-history',at:new Date().toISOString(),documents:documents.size,runs:[...documents.values()].reduce((n,d)=>n+d.runs.length,0),partial:true,notice:'Восстановлены документы и снимки проверок из GitHub. Профили, поздние решения, экспертные дела и API-подключение из недоступной Neon не восстановлены.'};
  state.db.profile ||= demoProfileFor(account);
  const changes=[];
- for(const [id,bytes]of originals){const p='workspaces/'+workspace+'/originals/'+id+'.docx';if(!await storage.get(p))changes.push({path:p,bytes,options:{allowOverwrite:false}});}
+ for(const [id,bytes]of originals){const p='workspaces/'+workspace+'/originals/'+id;if(!await storage.get(p))changes.push({path:p,bytes,options:{allowOverwrite:false}});}
  changes.push({path,bytes:Buffer.from(JSON.stringify(state)),options:metadata?{ifMatch:metadata.etag}:{allowOverwrite:false}});
  await storage.putMany(changes);
  return {documents:documents.size,runs:state.db.archiveRecovery.runs,restored,repaired,partial:true,notice:state.db.archiveRecovery.notice};

@@ -1,3 +1,5 @@
+import { createUploadParts } from './upload-parts.mjs';
+import { documentTypes, originalExtension } from './document-upload.mjs';
 import { nextStage, resumeRun, stageLeaseMs } from './run-stages.mjs';
 import { manualExample } from './examples.mjs';
 import { reportDisposition } from './report-filename.mjs';
@@ -45,7 +47,7 @@ function npaMetadata(input) {
 function findDoc(db, docId) { const d = db.documents.find(x => x.id === docId); if (!d) throw fail('Документ не найден.', 404); return d; }
 function locate(db, runId) { for (const d of db.documents) { const r = d.runs.find(x => x.id === runId); if (r) return { d, r, v: d.versions.find(v => v.id === r.versionId) }; } throw fail('Запуск не найден.', 404); }
 function safeUrl(value) { let u; try { u = new URL(string(value, 2000, 'URL')); } catch { throw fail('Укажите корректный HTTP(S)-адрес.', 400); } if (!['https:', 'http:'].includes(u.protocol) || u.username || u.password) throw fail('Укажите HTTP(S)-адрес без пароля.', 400); return u.href; }
-async function body(req, max = 5 * 1024 * 1024) { let size = 0; const chunks = []; for await (const c of req) { size += c.length; if (size > max) throw fail('Файл слишком большой. Максимум 3 МБ для DOCX.', 413); chunks.push(c); } return Buffer.concat(chunks); }
+async function body(req, max = 5 * 1024 * 1024) { let size = 0; const chunks = []; for await (const c of req) { size += c.length; if (size > max) throw fail('Слишком большой запрос. Повторите загрузку файла.', 413); chunks.push(c); } return Buffer.concat(chunks); }
 async function jsonBody(req) { try { const value = req.body === undefined ? JSON.parse((await body(req)).toString('utf8')) : typeof req.body === 'string' || Buffer.isBuffer(req.body) ? JSON.parse(req.body.toString()) : req.body; if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail('Ожидается объект JSON.', 400); if (Buffer.byteLength(JSON.stringify(value)) > 5 * 1024 * 1024) throw fail('Файл слишком большой.', 413); return value; } catch (e) { if (e.status) throw e; throw fail('Некорректный JSON.', 400); } }
 function finishInterrupted(run, status, message) {
   run.status = status;
@@ -71,6 +73,9 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
     queued: true
   };
 
+  const uploadParts = suppliedOriginals?.parts || createUploadParts((()=>{const parts = new Map();return {put:async(k,v)=>parts.set(k,v),get:async k=>parts.get(k),del:async k=>parts.delete(k)};})(), originals);
+  async function documentText(b) { if (!b.uploadId) return string(b.text, Number.MAX_SAFE_INTEGER, 'Текст документа'); const entry = await originals.prepared(b.uploadId); if (b.text !== undefined && b.text !== entry.text) throw fail('Текст отличается от подготовленного документа.',400); return entry.text; }
+
   async function queueForExpert(d, v, r, comment) {
     if (!queueOptions) throw fail('Общий кабинет эксперта пока недоступен. Повторите позже.', 503);
     const result = await expertReview.create(d, v, r, { ...queueOptions, comment, requestedBy:account?.displayName||'Специалист' });
@@ -95,7 +100,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       const original = v.original ? (await originals.read(v)).toString('base64') : null;
       await saveHistory(runId, 'submitted', {
         document: { id:d.id, name:d.name, kind:d.kind, version:v },
-        originalDocxBase64: original,
+        originalBase64: original,
         submittedAt:r.createdAt,
       });
     } catch { console.error('kruzhivo: could not prepare GitHub submission'); }
@@ -239,11 +244,21 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         apiKey = key; connection = next;
         return json(res, 200, { configured: !!apiKey && !!connection.model, model: connection.model, connection });
       }
+      if (req.method === 'POST' && p === '/api/uploads') return json(res, 201, await uploadParts.start(await jsonBody(req)));
+      const uploadPart = p.match(/^\/api\/uploads\/([a-f0-9-]{36})\/(parts|finish|text)$/);
+      if (req.method === 'POST' && uploadPart) {
+        const b = await jsonBody(req), [,uploadId,action] = uploadPart;
+        if (action === 'parts') return json(res, 200, await uploadParts.part(uploadId,b.index,b.base64));
+        if (action === 'finish') return json(res, 200, await uploadParts.finish(uploadId));
+        if (!Number.isSafeInteger(b.offset) || b.offset < 0) throw fail('Некорректный фрагмент текста.',400);
+        const entry = await originals.prepared(uploadId);
+        return json(res,200,{text:entry.text.slice(b.offset,b.offset+100000)});
+      }
       if (req.method === 'POST' && p === '/api/extract') {
         const b = await jsonBody(req); return json(res, 200, await originals.prepare(b.fileName, b.base64));
       }
       if (req.method === 'POST' && p === '/api/documents') {
-        const b = await jsonBody(req), text = string(b.text, 80000, 'Текст документа');
+        const b = await jsonBody(req), text = await documentText(b);
         const v = version(text, 1, optional(b.fileName, 250) || 'Вставленный текст');
         if (b.kind !== undefined && !documentKinds.includes(b.kind)) throw fail('Выберите допустимый вид документа.', 400);
         if (b.level && !['Федеральный','Региональный','Муниципальный','Локальный'].includes(b.level)) throw fail('Выберите допустимый уровень НПА.',400);
@@ -264,7 +279,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       let m = p.match(/^\/api\/documents\/([^/]+)\/versions$/);
       if (req.method === 'POST' && m) {
         const b = await jsonBody(req), doc = findDoc(await store.read(), m[1]);
-        const v = version(string(b.text, 80000, 'Текст'), doc.versions.length + 1, optional(b.fileName, 250) || 'Вставленный текст');
+        const v = version(await documentText(b), doc.versions.length + 1, optional(b.fileName, 250) || 'Вставленный текст');
         v.comment = optional(b.comment, 2000);
         await originals.attach(b.uploadId, v);
         try { await store.change(db => { const d = findDoc(db, m[1]); v.number = d.versions.length + 1; d.versions.push(v); }); } catch (error) { await originals.discard(v); throw error; }
@@ -277,7 +292,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         const original = m[3] === 'original';
         const bytes = original ? await originals.read(v) : Buffer.from(v.text);
         const name = original ? v.original.fileName : d.name + '-v' + v.number + '.txt';
-        res.writeHead(200, { 'Content-Type': original ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="document-v${v.number}.${original ? 'docx' : 'txt'}"; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'no-store' });
+        res.writeHead(200, { 'Content-Type': original ? documentTypes[originalExtension(v.original)] : 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="document-v${v.number}.${original ? originalExtension(v.original) : 'txt'}"; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'no-store' });
         return res.end(bytes);
       }
       m = p.match(/^\/api\/documents\/([^/]+)\/runs$/);

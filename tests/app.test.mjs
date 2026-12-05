@@ -19,7 +19,7 @@ test('DOCX extracts Cyrillic, paragraph breaks, escaped XML and numeric entities
 });
 test('DOCX rejects malformed, external chunks and oversize content without truncation',()=>{
  for(const b of [Buffer.from('not a zip'),zip('<!DOCTYPE x>'+docXml('x')),zip(docXml('x')+'<w:altChunk/>'),zip(docXml(''))]) assert.throws(()=>extractDocx(b));
- assert.throws(()=>extractDocx(zip(docXml('а'.repeat(80001)))),/не обрезан/);
+ assert.equal(extractDocx(zip(docXml('а'.repeat(80001)))).length,80001);
 });
 test('Analyst rejects fabricated document and source quotations and incomplete coverage',()=>{
  const a=demoAnalysis(SAMPLE_TEXT);assert.equal(validateAnalysis(a,SAMPLE_TEXT,[]).coverage.length,12);

@@ -1,7 +1,7 @@
 import {createHash, createHmac, randomBytes, randomUUID, createCipheriv, createDecipheriv} from 'node:crypto';
 import {deflateRawSync, inflateRawSync} from 'node:zlib';
 
-const INDEX='index.enc', MAX_BYTES=32*1024*1024;
+const INDEX='index.enc';
 const DATA_CONFIG={path:'vercel.json',mode:'100644',type:'blob',content:JSON.stringify({git:{deploymentEnabled:false}})+'\n'};
 const unavailable=()=>Object.assign(new Error('Хранилище временно недоступно. Повторите действие позже.'),{status:503});
 const conflict=name=>Object.assign(new Error(name),{name});
@@ -18,15 +18,15 @@ export function createGithubStorage({token,master,repository='mrasos675-oss/kruz
  const objectId=path=>createHmac('sha256',key).update(path).digest('hex');
  const validPath=path=>{if(typeof path!=='string'||!path||path.length>512||path.includes('..')||/[\x00-\x1f]/.test(path))throw unavailable();return path;};
  function seal(bytes,aad){
-  bytes=Buffer.from(bytes);if(bytes.length>MAX_BYTES)throw Object.assign(new Error('Слишком большой объект для хранилища.'),{status:413});
+  bytes=Buffer.from(bytes);
   const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);cipher.setAAD(Buffer.from(aad));
   const encrypted=Buffer.concat([cipher.update(deflateRawSync(bytes)),cipher.final()]);
   return Buffer.concat([Buffer.from('KGH1'),iv,cipher.getAuthTag(),encrypted]);
  }
- function open(bytes,aad){try{
+ function open(bytes,aad,maxOutputLength){try{
   bytes=Buffer.from(bytes);if(bytes.subarray(0,4).toString()!=='KGH1')throw Error();
   const d=createDecipheriv('aes-256-gcm',key,bytes.subarray(4,16));d.setAAD(Buffer.from(aad));d.setAuthTag(bytes.subarray(16,32));
-  return inflateRawSync(Buffer.concat([d.update(bytes.subarray(32)),d.final()]),{maxOutputLength:MAX_BYTES});
+  return inflateRawSync(Buffer.concat([d.update(bytes.subarray(32)),d.final()]),{maxOutputLength});
  }catch{throw unavailable();}}
  async function call(path,{method='GET',data,headers={},allowed=[]}={}){
   if(!token||typeof master!=='string'||master.length<43)throw unavailable();
@@ -43,7 +43,7 @@ export function createGithubStorage({token,master,repository='mrasos675-oss/kruz
  function decodeIndex(file){
   try{const x=JSON.parse(open(Buffer.from(file.content,'base64'),'index').toString());
    if(x.format!==1||!x.entries||Array.isArray(x.entries))throw Error();
-   for(const [id,e]of Object.entries(x.entries))if(!/^[a-f0-9]{64}$/.test(id)||objectId(validPath(e.path))!==id||!/^[a-f0-9]{40}$/.test(e.sha)||typeof e.etag!=='string'||!Number.isSafeInteger(e.size)||e.size<0||e.size>MAX_BYTES||(e.expiresAt!==null&&!Number.isSafeInteger(e.expiresAt)))throw Error();
+   for(const [id,e]of Object.entries(x.entries))if(!/^[a-f0-9]{64}$/.test(id)||objectId(validPath(e.path))!==id||!/^[a-f0-9]{40}$/.test(e.sha)||typeof e.etag!=='string'||!Number.isSafeInteger(e.size)||e.size<0||(e.expiresAt!==null&&!Number.isSafeInteger(e.expiresAt)))throw Error();
    return x;
   }catch{throw unavailable();}
  }
@@ -69,7 +69,7 @@ export function createGithubStorage({token,master,repository='mrasos675-oss/kruz
  const live=e=>e&&(e.expiresAt===null||e.expiresAt>now());
  function remember(sha,bytes){if(bodies.has(sha))return;while(bodyBytes+bytes.length>64*1024*1024&&bodies.size){const [k,b]=bodies.entries().next().value;bodies.delete(k);bodyBytes-=b.length;}bodies.set(sha,bytes);bodyBytes+=bytes.length;}
  async function readObject(e){
-  let bytes=bodies.get(e.sha);if(!bytes){const {json}=await call('/git/blobs/'+e.sha);bytes=open(Buffer.from(json.content,'base64'),e.path);if(bytes.length!==e.size)throw unavailable();remember(e.sha,bytes);}return bytes;
+  let bytes=bodies.get(e.sha);if(!bytes){const {json}=await call('/git/blobs/'+e.sha);bytes=open(Buffer.from(json.content,'base64'),e.path,e.size);if(bytes.length!==e.size)throw unavailable();remember(e.sha,bytes);}return bytes;
  }
  async function snapshotAt(head){
   const {json:commit}=await call('/git/commits/'+head),{json:tree}=await call('/git/trees/'+commit.tree.sha);
