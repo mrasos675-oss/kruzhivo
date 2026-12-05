@@ -9,5 +9,5 @@ if(result.error)throw result.error;
 if(result.status!==0)throw new Error('Build stopped: automated checks failed.');
 await copyFile(new URL('../shared/review.mjs', import.meta.url), new URL('../public/review.mjs', import.meta.url));
 await mkdir(new URL('../public/shared/',import.meta.url),{recursive:true});
-for(const name of ['report-format.mjs','report-view.mjs','document-structure.mjs','provision-graph.mjs'])await copyFile(new URL('../shared/'+name,import.meta.url),new URL('../public/shared/'+name,import.meta.url));
+for(const name of ['document-limits.mjs','report-format.mjs','report-view.mjs','document-structure.mjs','provision-graph.mjs'])await copyFile(new URL('../shared/'+name,import.meta.url),new URL('../public/shared/'+name,import.meta.url));
 await import('./build-static.mjs');
