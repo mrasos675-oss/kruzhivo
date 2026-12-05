@@ -244,7 +244,14 @@ function resultsPage(id) {
 }
 
 function runningPage(x) {const {r,d}=x;return shell(`${head('Проверяем документ',meta(x))}${stepper(3)}<p class="step-caption">Шаг 3 из 3 · Анализ текста</p><div class="stack">${notice('Проверка выполняется','Ход этой проверки обновляется каждые 30 секунд. Анализ продолжается на сервере.')}<div class="card run-progress" data-analysis-run="${r.id}">${[['analyst','Аналитик — 12 факторов'],['reviewer','Проверяющий — поиск возражений'],['editor','Редактор — проект правки']].map(([k,n])=>`<p>${r.stages[k]==='completed'?'✓':r.stages[k]==='running'?'●':'○'} ${n} · ${esc(labels[r.stages[k]]||'Выполняется')}</p>`).join('')}</div><div class="actions">${A('#documents','К документам')}${A(`#run-details/${r.id}`,'Состав и ход проверки')}${B('cancel','Остановить проверку','danger',`data-run="${r.id}"`)}</div></div>${modeCaption(r)}`,'documents','Проверяем документ');}
-function errorPage(x) {return shell(`${head('Проверка не завершена',meta(x))}<div class="stack">${notice(labels[x.r.status],runErrorText(x.r),'error')}${x.r.findings.length?notice('Частичные результаты сохранены',`Завершённые этапы вернули ${x.r.findings.length} замечания. Завершённые этапы можно сохранить и продолжить проверку с прерванного этапа.`):''}<div class="actions">${x.d.runs.at(-1)?.id===x.r.id?B('resume-run','Продолжить проверку','primary',`data-run="${x.r.id}"`):''}${A(`#rerun/${x.d.id}/${x.v.id}`,'Начать заново')}${A('#documents','К документам')}${A(`#report/${x.r.id}`,'Отчёт')}${A(`#run-details/${x.r.id}`,'Состав и ход проверки')}</div></div>`,'documents','Проверка не завершена');}
+function errorPage(x) {
+ const stages=[['analyst','анализа'],['reviewer','проверки замечаний'],['editor','подготовки правок']];
+ const index=stages.findIndex(([key])=>!['completed','skipped'].includes(x.r.stages[key]));
+ const saved=stages.slice(0,Math.max(0,index)).filter(([key])=>x.r.stages[key]==='completed').map(([,name])=>name);
+ const action=index<=0?'Повторить анализ':`Продолжить с ${stages[index][1]}`;
+ const requests=x.r.mode==='demo'?'Учебный режим: обращений к ИИ не будет.':'Будут отправлены новые запросы к ИИ для оставшихся этапов.';
+ return shell(`${head('Проверка не завершена',meta(x))}<div class="stack">${notice(labels[x.r.status],runErrorText(x.r),'error')}${notice('Продолжение проверки',`${saved.length?'Используются сохранённые результаты '+saved.join(' и ')+'.':'Первый этап не завершён: анализ будет выполнен повторно.'} ${requests} Прежняя попытка и решения специалиста остаются в истории.`)}${notice('Новая проверка с начала',`Все этапы будут выполнены заново, без использования результатов прежней попытки. ${x.r.mode==='demo'?'На следующем экране можно выбрать учебный режим или проверку моделью.':'При проверке моделью будут отправлены новые запросы к ИИ.'} Прежняя история и решения специалиста сохраняются.`)}<div class="actions">${index>=0&&x.d.runs.at(-1)?.id===x.r.id?B('resume-run',action,'primary',`data-run="${x.r.id}"`):''}${A(`#rerun/${x.d.id}/${x.v.id}`,'Новая проверка с начала')}${A('#documents','К документам')}${A(`#report/${x.r.id}`,'Отчёт')}${A(`#run-details/${x.r.id}`,'Состав и ход проверки')}</div></div>`,'documents','Проверка не завершена');
+}
 function findingReviewSummaryHtml(finding) {
  const lines=findingReviewSummary(finding);
  return lines.length ? `<section class="card" aria-label="Итоги перепроверки">${lines.map(([label,value])=>`<p><strong>${esc(label)}</strong> · ${esc(value)}</p>`).join('')}</section>` : '';
@@ -563,7 +570,7 @@ const handlers={
  'example-start':()=>{if(state.dirty)throw Error('Сначала сохраните решение.');const x=target();go(`save-example/${x.r.id}/${x.index}`);},
  'example-from-report':b=>{const x=locate(b.dataset.run);const i=x.r.findings.findIndex(f=>f.id===b.dataset.finding);go(`save-example/${x.r.id}/${i}`);},
  'export-file':b=>exportFile(b.dataset.run),
- 'resume-run':async b=>{const result=await api('runs/'+b.dataset.run+'/resume',{});await refresh();go('results/'+result.id);toast('Проверка продолжена с прерванного этапа.');},
+ 'resume-run':async b=>{const result=await api('runs/'+b.dataset.run+'/resume',{});await refresh();go('results/'+result.id);toast('Создана новая попытка с сохранением завершённых этапов.');},
  cancel:async b=>{await api(`runs/${b.dataset.run}/cancel`,{});await refresh();render();},
  'source-new':()=>sourceForm(),
  'source-edit':b=>sourceForm(state.db.sources.find(s=>s.id===b.dataset.source)),
