@@ -1,3 +1,4 @@
+import { originalSupport } from '../public/document-transfer.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { lookup as dnsLookup } from 'node:dns';
 import { isIP } from 'node:net';
@@ -68,7 +69,7 @@ export function guardedLookup(hostname, options, callback, lookup = dnsLookup) {
   });
 }
 const dispatcher = new Agent({ connect: { lookup: guardedLookup } });
-export function providerRequest(connection, key, system, payload, { stream = false } = {}) {
+export function providerRequest(connection, key, system, payload, { stream = false, original } = {}) {
   const c = normalizeConnection(connection), headers = { 'Content-Type': 'application/json' }, message = JSON.stringify(payload);
   let url, body;
   if (c.protocol === 'anthropic') {
@@ -87,6 +88,15 @@ export function providerRequest(connection, key, system, payload, { stream = fal
     body = { model: c.model, messages: [{ role: 'system', content: system }, { role: 'user', content: message }], stream: c.provider === 'polza' && stream, ...(c.jsonMode ? { response_format: { type: 'json_object' } } : {}) };
     // Provider-specific parameters must never spill into other compatible APIs.
     if (c.provider === 'deepseek') body.thinking = { type: 'disabled' };
+  }
+  if (original) {
+    const support = originalSupport(c, original.fileName);
+    if (!support.supported) throw fail(support.message, 400);
+    const data = original.base64, mime = original.mediaType;
+    if (c.protocol === 'responses') body.input = [{ role: 'user', content: [{ type: 'input_text', text: message }, { type: 'input_file', filename: original.fileName, file_data: `data:${mime};base64,${data}` }] }];
+    else if (c.protocol === 'anthropic') body.messages[0].content = [{ type: 'text', text: message }, { type: 'document', source: { type: 'base64', media_type: mime, data } }];
+    else if (c.protocol === 'gemini') body.contents[0].parts.push({ inlineData: { mimeType: mime, data } });
+    else body.messages[1].content = [{ type: 'text', text: message }, { type: 'file', file: { filename: original.fileName, file_data: `data:${mime};base64,${data}` } }];
   }
   return { url, headers, body };
 }
@@ -160,8 +170,8 @@ function networkCode(error, signal) {
   return [cause?.code, cause?.message, error?.code].find(code => networkCodes.has(code)) || 'NETWORK_ERROR';
 }
 
-export async function requestProvider(connection, key, system, payload, { fetcher, signal, onAttempt, stream = false } = {}) {
-  const c = normalizeConnection(connection), request = providerRequest(c, key, system, payload, { stream });
+export async function requestProvider(connection, key, system, payload, { fetcher, signal, onAttempt, stream = false, original } = {}) {
+  const c = normalizeConnection(connection), request = providerRequest(c, key, system, payload, { stream, original });
   const options = { method: 'POST', redirect: 'manual', dispatcher, signal, headers: request.headers, body: JSON.stringify(request.body) };
   const send = async () => {
     signal?.throwIfAborted();
@@ -188,7 +198,7 @@ export async function requestProvider(connection, key, system, payload, { fetche
   }
   if (!response) throw fail('Не удалось подключиться к API. Проверьте публичный адрес сервиса и доступность провайдера.', 502);
   if (!response.ok) {
-    const errors = { 400: 'Провайдер отклонил параметры. Проверьте ID модели, формат API, JSON-режим и лимит ответа.', 401: 'Провайдер отклонил ключ. Проверьте настройки.', 402: 'Недостаточно средств на счёте провайдера.', 403: 'Нет доступа к модели или API. Проверьте разрешения ключа и Workspace ID.', 404: 'Модель или путь API не найдены. Проверьте ID модели и базовый адрес.', 429: 'Лимит запросов провайдера. Повторите запуск позже.' };
+    const errors = { 400: original ? 'Провайдер отклонил оригинал документа. Проверьте поддержку формата и ограничения модели или явно выберите извлечение текста для нового запуска.' : 'Провайдер отклонил параметры. Проверьте ID модели, формат API, JSON-режим и лимит ответа.', 401: 'Провайдер отклонил ключ. Проверьте настройки.', 402: 'Недостаточно средств на счёте провайдера.', 403: 'Нет доступа к модели или API. Проверьте разрешения ключа и Workspace ID.', 404: 'Модель или путь API не найдены. Проверьте ID модели и базовый адрес.', 429: 'Лимит запросов провайдера. Повторите запуск позже.' };
     // Do not follow redirects or expose error bodies: they may echo a credential.
     await response.body?.cancel();
     throw fail(response.status >= 300 && response.status < 400 ? 'API вернул перенаправление. Укажите конечный адрес сервиса.' : errors[response.status] || 'API временно недоступен. Предыдущие результаты сохранены.', 502);
