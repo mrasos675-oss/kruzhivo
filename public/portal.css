@@ -982,3 +982,19 @@ dialog{max-height:calc(100dvh - 32px)}
 .document-full-text{white-space:pre-wrap;overflow-wrap:anywhere;margin-block-end:12px}
 .document-preview .structure-list{padding-top:12px}
 .document-preview>.actions:empty{display:none}
+
+
+/* Running analysis: compact rhythm within sections, clear gap before status. */
+.content:has(.run-progress){padding-top:20px}
+.content:has(.run-progress)>.page-head{margin-bottom:16px}
+.content:has(.run-progress)>.stepper{margin-bottom:12px}
+.content:has(.run-progress)>.step-caption{margin:0 0 24px}
+.content:has(.run-progress)>.stack{gap:16px}
+.content:has(.run-progress) .run-progress{display:grid;gap:12px;padding:20px}
+.content:has(.run-progress) .run-progress p{margin:0;overflow-wrap:anywhere}
+.content:has(.run-progress)>.stack>.actions{gap:12px}
+@media(max-width:768px){
+ .content:has(.run-progress){padding-top:16px}
+ .content:has(.run-progress)>.stack>.actions{display:grid;grid-template-columns:minmax(0,1fr)}
+ .content:has(.run-progress)>.stack>.actions>.btn{width:100%}
+}
