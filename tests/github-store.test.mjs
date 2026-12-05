@@ -89,3 +89,10 @@ test('demo storage supports a public repository with the same encryption',async(
  assert.equal(await read(make(api,{allowPublicRepository:true}),'demo-example'),'example payload');
  for(const blob of api.blobs.values())assert(!blob.includes('example payload'));
 });
+
+test('GitHub objects above the former 32 MiB cap survive a cold read',async()=>{
+ const api=fakeGithub(),storage=make(api),bytes=Buffer.alloc(33*1024*1024,65);
+ await storage.put('large-original',bytes);
+ const item=await make(api).get('large-original');
+ assert.deepEqual(Buffer.from(await new Response(item.stream).arrayBuffer()),bytes);
+});

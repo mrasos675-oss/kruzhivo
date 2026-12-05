@@ -21,8 +21,10 @@
     "@vercel/blob": "2.9.0",
     "@vercel/functions": "3.11.2",
     "ipaddr.js": "2.5.0",
+    "officeparser": "8.4.1",
     "pagedjs": "0.4.3",
     "puppeteer-core": "25.18.1",
-    "undici": "8.12.4"
+    "undici": "8.12.4",
+    "word-extractor": "1.0.4"
   }
 }

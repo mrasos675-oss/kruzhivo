@@ -10,7 +10,7 @@ const decode = s => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_, 
   return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '';
 });
 
-export function unzipEntry(buffer, name, max = 8 * 1024 * 1024) {
+export function unzipEntry(buffer, name, max = undefined) {
   if (buffer.length < 22 || buffer.readUInt32LE(0) !== 0x04034b50) throw fail('Файл не является DOCX. Добавьте DOCX или вставьте текст.');
   let eocd = -1;
   for (let p = buffer.length - 22; p >= Math.max(0, buffer.length - 65557); p--) {
@@ -27,13 +27,13 @@ export function unzipEntry(buffer, name, max = 8 * 1024 * 1024) {
     const n = buffer.readUInt16LE(p + 28), x = buffer.readUInt16LE(p + 30), c = buffer.readUInt16LE(p + 32);
     const entry = buffer.subarray(p + 46, p + 46 + n).toString('utf8'); p += 46 + n + x + c;
     if (entry !== name) continue;
-    if (flags & 1 || size > max || packed > buffer.length || offset + 30 > buffer.length || buffer.readUInt32LE(offset) !== 0x04034b50) throw fail('Защищённый или слишком большой DOCX.');
+    if (flags & 1 || (max !== undefined && size > max) || packed > buffer.length || offset + 30 > buffer.length || buffer.readUInt32LE(offset) !== 0x04034b50) throw fail('Защищённый или слишком большой DOCX.');
     const start = offset + 30 + buffer.readUInt16LE(offset + 26) + buffer.readUInt16LE(offset + 28);
     if (start + packed > buffer.length) throw fail('Повреждённый DOCX.');
     const raw = buffer.subarray(start, start + packed);
     let data;
     try { data = method === 0 ? raw : method === 8 ? inflateRawSync(raw, { maxOutputLength: max }) : null; } catch { throw fail('Не удалось распаковать DOCX в допустимом объёме.'); }
-    if (!data || data.length !== size || data.length > max) throw fail('Неподдерживаемое сжатие DOCX.');
+    if (!data || data.length !== size || (max !== undefined && data.length > max)) throw fail('Неподдерживаемое сжатие DOCX.');
     return data;
   }
   throw fail('В DOCX не найден основной текст. Вставьте текст вручную.');
@@ -43,8 +43,7 @@ export function extractDocx(buffer) {
   const xml = unzipEntry(buffer, 'word/document.xml').toString('utf8');
   if (/<!DOCTYPE|<!ENTITY|<w:altChunk\b/i.test(xml)) throw fail('Этот DOCX содержит неподдерживаемые внешние фрагменты. Вставьте текст вручную.');
   const text = decode(xml.replace(/<w:tab\b[^>]*\/>/g, '\t').replace(/<w:(?:br|cr)\b[^>]*\/>/g, '\n').replace(/<\/w:p>/g, '\n').replace(/<[^>]+>/g, '')).replace(/\n{3,}/g, '\n\n').trim();
-  if (!text) throw fail('В документе нет текста. PDF и сканы не поддерживаются.');
-  if (text.length > 80000) throw fail('Лимит демки — 80 000 символов. Документ не обрезан: выберите меньший файл.');
+  if (!text) throw fail('В документе нет читаемого текста.');
   return text;
 }
 

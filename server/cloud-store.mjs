@@ -1,14 +1,16 @@
-import * as blob from '@vercel/blob';
+import { createUploadParts } from './upload-parts.mjs';
+import { documentFormat, documentTypes, decodeUpload, extractDocument, originalPath } from './document-upload.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { seed } from './store.mjs';
-import { extractDocx, fail } from './files.mjs';
+import { fail } from './files.mjs';
 import { sealKey, openKey } from './cloud-security.mjs';
 import { legacyConnection, emptyConnection, normalizeConnection } from './providers.mjs';
 
 const readOptions = { access: 'private', useCache: false };
 const CONNECTION_ENVELOPE = 'kruzhivo-connection-v2:';
 const writeOptions = { access: 'private', addRandomSuffix: false, contentType: 'application/json', cacheControlMaxAge: 0 };
-export function createCloudStore(workspace, master, storage = blob, { initialDb = seed, reuseReads = false } = {}) {
+export function createCloudStore(workspace, master, storage, { initialDb = seed, reuseReads = false } = {}) {
+  if (!storage) throw fail('Хранилище GitHub не настроено.',503);
   const prefix = `workspaces/${workspace}/`, path = prefix + 'state.json';
   let queue = Promise.resolve(), snapshot;
   async function loadState() {
@@ -36,13 +38,13 @@ export function createCloudStore(workspace, master, storage = blob, { initialDb 
         const {etag}=await storage.head(path),state=await requireState(true),result=fn(state);
         const serialized = JSON.stringify(state);
         try { await storage.put(path, serialized, { ...writeOptions, allowOverwrite: true, ifMatch: etag }); snapshot=undefined; return result; }
-        catch (e) { if (!(e instanceof blob.BlobPreconditionFailedError) && e.name !== 'BlobPreconditionFailedError') throw e; }
+        catch (e) { if (e.name !== 'BlobPreconditionFailedError') throw e; }
       }
       throw fail('Данные изменяются в другой вкладке. Повторите действие.', 409);
     });
     queue = operation.catch(() => {}); return operation;
   }
-  return {
+  const result = {
     async ensure() {
       const existing=await readState();
       if(existing)return existing.db;
@@ -88,12 +90,18 @@ export function createCloudStore(workspace, master, storage = blob, { initialDb 
     },
     originals: {
       async prepare(fileName, base64) {
-        if (typeof fileName !== 'string' || fileName.length > 250 || !fileName.toLowerCase().endsWith('.docx')) throw fail('Добавьте DOCX или вставьте текст.');
-        if (typeof base64 !== 'string' || base64.length > 4194304 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) throw fail('Некорректный или слишком большой файл.');
-        const bytes = Buffer.from(base64, 'base64'); if (bytes.length > 3 * 1024 * 1024) throw fail('Максимальный размер DOCX — 3 МБ.', 413);
-        const text = extractDocx(bytes), uploadId = randomUUID();
-        await storage.put(prefix + `pending/${uploadId}.json`, JSON.stringify({ fileName, base64, text, at: Date.now() }), { ...writeOptions, ttlDays: 1, allowOverwrite: false });
+        const extension = documentFormat(fileName), bytes = decodeUpload(base64);
+        const text = await extractDocument(bytes, fileName), uploadId = randomUUID();
+        await storage.put(prefix + `pending/${uploadId}.json`, JSON.stringify({ fileName, extension, base64, text, at: Date.now() }), { ...writeOptions, ttlDays: 1, allowOverwrite: false });
         return { text, fileName, uploadId, size: bytes.length };
+      },
+      async prepared(uploadId) {
+        if (!/^[a-f0-9-]{36}$/.test(uploadId)) throw fail('Некорректный файл.', 400);
+        const result = await storage.get(prefix + `pending/${uploadId}.json`, readOptions);
+        if (!result || result.statusCode !== 200) throw fail('Подготовленный файл устарел. Загрузите его ещё раз.', 409);
+        const entry = await new Response(result.stream).json();
+        if (Date.now() - entry.at > 1800000) throw fail('Подготовленный файл устарел. Загрузите его ещё раз.', 409);
+        return entry;
       },
       async attach(uploadId, version) {
         if (!uploadId) return;
@@ -102,16 +110,16 @@ export function createCloudStore(workspace, master, storage = blob, { initialDb 
         if (!result || result.statusCode !== 200) throw fail('Подготовленный файл устарел. Загрузите его ещё раз.', 409);
         const entry = JSON.parse(await new Response(result.stream).text());
         if (Date.now() - entry.at > 1800000) throw fail('Подготовленный файл устарел. Загрузите его ещё раз.', 409);
-        if (entry.text !== version.text) throw fail('Текст отличается от DOCX. Загрузите файл ещё раз.', 400);
+        if (entry.text !== version.text) throw fail('Текст отличается от документа. Загрузите файл ещё раз.', 400);
         const bytes = Buffer.from(entry.base64, 'base64'), fileId = randomUUID();
-        await storage.put(prefix + `originals/${fileId}.docx`, bytes, { ...writeOptions, contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', allowOverwrite: false });
-        version.original = { fileId, fileName: entry.fileName, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }; version.fileName = entry.fileName;
+        await storage.put(prefix + `originals/${fileId}.${entry.extension || 'docx'}`, bytes, { ...writeOptions, contentType: documentTypes[entry.extension || 'docx'], allowOverwrite: false });
+        version.original = { fileId, extension: entry.extension || 'docx', fileName: entry.fileName, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }; version.fileName = entry.fileName;
         await storage.del(pendingPath);
       },
-      async discard(version) { if (version.original) await storage.del(prefix + `originals/${version.original.fileId}.docx`); },
+      async discard(version) { if (version.original) await storage.del(prefix + 'originals/' + originalPath(version.original)); },
       async read(version) {
-        if (!version.original || !/^[a-f0-9-]{36}$/.test(version.original.fileId)) throw fail('Для этой версии оригинальный DOCX не сохранён.', 404);
-        const result = await storage.get(prefix + `originals/${version.original.fileId}.docx`, readOptions);
+        if (!version.original || !/^[a-f0-9-]{36}$/.test(version.original.fileId)) throw fail('Для этой версии оригинальный документ не сохранён.', 404);
+        const result = await storage.get(prefix + 'originals/' + originalPath(version.original), readOptions);
         if (!result || result.statusCode !== 200) throw fail('Оригинал недоступен.', 404);
         const bytes = Buffer.from(await new Response(result.stream).arrayBuffer());
         if (createHash('sha256').update(bytes).digest('hex') !== version.original.sha256) throw fail('Оригинал не прошёл проверку целостности.', 500);
@@ -119,4 +127,10 @@ export function createCloudStore(workspace, master, storage = blob, { initialDb 
       },
     },
   };
+  result.originals.parts = createUploadParts({
+    put: (key, bytes) => storage.put(prefix + key, bytes, {...writeOptions, ttlDays:1, allowOverwrite:true}),
+    get: async key => { const item = await storage.get(prefix + key, readOptions); return item?.statusCode === 200 ? Buffer.from(await new Response(item.stream).arrayBuffer()) : null; },
+    del: key => storage.del(prefix + key),
+  }, result.originals);
+  return result;
 }
