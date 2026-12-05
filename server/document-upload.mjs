@@ -1,3 +1,4 @@
+import { documentLengthError } from '../shared/document-limits.mjs';
 import { fail, extractDocx } from './files.mjs';
 
 export const documentTypes = Object.freeze({
@@ -42,6 +43,8 @@ export async function extractDocument(bytes, fileName) {
       text = (await ast.to('text')).value;
     }
     if (typeof text !== 'string' || !text.trim()) throw fail(format === 'pdf' ? 'В PDF нет читаемого текста. Для сканов требуется распознавание; загрузите текстовую версию документа.' : 'В документе нет читаемого текста.');
+    const error = documentLengthError(text.trim());
+    if (error) throw fail(error,400);
     return text.trim();
   } catch (error) {
     if (error.status) throw error;

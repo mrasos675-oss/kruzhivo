@@ -37,8 +37,8 @@ test('GitHub storage preserves each original format without any alternate storag
  assert(api.calls.every(c=>!c.path.includes('blob.vercel')));
 });
 
-test('large DOCX has no file size or extracted character cap',async()=>{
- const content='А'.repeat(1100000),bytes=zipFiles({'word/document.xml':'<w:p>'+content+'</w:p>','padding.bin':Buffer.alloc(4*1024*1024)});
+test('large DOCX file bytes and extracted character limit are independent',async()=>{
+ const content='А'.repeat(1000000),bytes=zipFiles({'word/document.xml':'<w:p>'+content+'</w:p>','padding.bin':Buffer.alloc(4*1024*1024)});
  assert(bytes.length>5*1024*1024);assert.equal((await extractDocument(bytes,'large.docx')).length,content.length);
 });
 test('unsupported, renamed, damaged, empty and unreadable PDFs report errors',async()=>{

@@ -7,7 +7,7 @@ export function resumeRun(doc,previous,version) {
  if(!['failed','cancelled'].includes(previous.status)||doc.runs.at(-1)?.id!==previous.id)throw fail('Продолжить можно только последнюю прерванную проверку.',409);
  if(!nextStage(previous))throw fail('Все этапы уже выполнены.',409);
  const run=newRun(doc,version,previous.mode,previous.sources,previous.examples,previous.model);
- for(const field of ['connection','aiPolicy','aiInputs','aiTrace','findings','coverage','limitations','provisionGraph','sources','examples','authorSnapshot'])if(previous[field]!==undefined)run[field]=structuredClone(previous[field]);
+ for(const field of ['documentProgress','connection','aiPolicy','aiInputs','aiTrace','findings','coverage','limitations','provisionGraph','sources','examples','authorSnapshot'])if(previous[field]!==undefined)run[field]=structuredClone(previous[field]);
  run.resumedFrom=previous.id;run.stageTimes={};
  let interrupted=false;
  for(const stage of stages){
