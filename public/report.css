@@ -10,7 +10,11 @@
   overflow-wrap: anywhere;
   text-align: left;
 }
-.report-toolbar { display:flex; flex-wrap:wrap; gap:.625rem; margin-bottom:1rem; }
+.report-page { display:flex; flex-direction:column; gap:24px; }
+.content:has(> .report-page) > .queue-tabs { margin-bottom:24px; }
+.report-page > .report-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin:0; }
+.report-page > .report-next-step { margin:0; }
+.report-page > .review-report { width:100%; }
 .review-report, .review-report * { box-sizing:border-box; }
 .content .review-report { max-width: 940px; margin: 0 auto; padding: clamp(1rem, 3.5vw, 2.5rem); border: 1px solid #d3dbe5; }
 .review-report :is(p, h1, h2, h3, h4, ul, ol, dl, dd, blockquote) { margin: 0; }
