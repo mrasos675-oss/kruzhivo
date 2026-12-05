@@ -2,6 +2,9 @@ import {createHash, createHmac, randomBytes, randomUUID, createCipheriv, createD
 import {deflateRawSync, inflateRawSync} from 'node:zlib';
 
 const INDEX='index.enc';
+// Bound each GitHub request even for an incompressible PDF or a large history event.
+const GIT_PART_BYTES=1024*1024;
+const objectPath=(id, part)=>'objects/'+id+(part?'-'+part:'')+'.bin';
 const DATA_CONFIG={path:'vercel.json',mode:'100644',type:'blob',content:JSON.stringify({git:{deploymentEnabled:false}})+'\n'};
 const unavailable=()=>Object.assign(new Error('Хранилище временно недоступно. Повторите действие позже.'),{status:503});
 const conflict=name=>Object.assign(new Error(name),{name});
@@ -43,7 +46,7 @@ export function createGithubStorage({token,master,repository='mrasos675-oss/kruz
  function decodeIndex(file){
   try{const x=JSON.parse(open(Buffer.from(file.content,'base64'),'index').toString());
    if(x.format!==1||!x.entries||Array.isArray(x.entries))throw Error();
-   for(const [id,e]of Object.entries(x.entries))if(!/^[a-f0-9]{64}$/.test(id)||objectId(validPath(e.path))!==id||!/^[a-f0-9]{40}$/.test(e.sha)||typeof e.etag!=='string'||!Number.isSafeInteger(e.size)||e.size<0||(e.expiresAt!==null&&!Number.isSafeInteger(e.expiresAt)))throw Error();
+   for(const [id,e]of Object.entries(x.entries))if(!/^[a-f0-9]{64}$/.test(id)||objectId(validPath(e.path))!==id||!/^[a-f0-9]{40}$/.test(e.sha)||(e.extraShas!==undefined&&(!Array.isArray(e.extraShas)||!e.extraShas.every(sha=>/^[a-f0-9]{40}$/.test(sha))))||typeof e.etag!=='string'||!Number.isSafeInteger(e.size)||e.size<0||(e.expiresAt!==null&&!Number.isSafeInteger(e.expiresAt)))throw Error();
    return x;
   }catch{throw unavailable();}
  }
@@ -69,7 +72,18 @@ export function createGithubStorage({token,master,repository='mrasos675-oss/kruz
  const live=e=>e&&(e.expiresAt===null||e.expiresAt>now());
  function remember(sha,bytes){if(bodies.has(sha))return;while(bodyBytes+bytes.length>64*1024*1024&&bodies.size){const [k,b]=bodies.entries().next().value;bodies.delete(k);bodyBytes-=b.length;}bodies.set(sha,bytes);bodyBytes+=bytes.length;}
  async function readObject(e){
-  let bytes=bodies.get(e.sha);if(!bytes){const {json}=await call('/git/blobs/'+e.sha);bytes=open(Buffer.from(json.content,'base64'),e.path,e.size);if(bytes.length!==e.size)throw unavailable();remember(e.sha,bytes);}return bytes;
+  if(bodies.has(e.sha))return bodies.get(e.sha);
+  const shas=[e.sha,...(e.extraShas||[])], pieces=[];
+  for(let offset=0;offset<shas.length;offset+=4){
+   const group=await Promise.all(shas.slice(offset,offset+4).map(async sha=>{
+    const {json}=await call('/git/blobs/'+sha);
+    return Buffer.from(json.content,'base64');
+   }));
+   pieces.push(...group);
+  }
+  const bytes=open(Buffer.concat(pieces),e.path,e.size);
+  if(bytes.length!==e.size)throw unavailable();
+  remember(e.sha,bytes);return bytes;
  }
  async function snapshotAt(head){
   const {json:commit}=await call('/git/commits/'+head),{json:tree}=await call('/git/trees/'+commit.tree.sha);
@@ -96,14 +110,26 @@ export function createGithubStorage({token,master,repository='mrasos675-oss/kruz
    let s=await snapshot();if(!s){await initialize();s=await snapshot();if(!s)throw unavailable();}
    const index=structuredClone(s.index),tree=[],saved=[];let changed=false;
    for(const change of changes){const path=validPath(change.path),id=objectId(path),entry=index.entries[id],current=live(entry)?entry:null;
-    if(change.remove){if(!entry)continue;delete index.entries[id];tree.push({path:'objects/'+id+'.bin',mode:'100644',type:'blob',sha:null});changed=true;continue;}
+    const treePart=(i,sha)=>({path:objectPath(id,i),mode:'100644',type:'blob',sha});
+    const oldCount=entry?1+(entry.extraShas?.length||0):0;
+    if(change.remove){
+     if(!entry)continue;
+     delete index.entries[id];for(let i=0;i<oldCount;i++)tree.push(treePart(i,null));
+     changed=true;continue;
+    }
     const options=change.options||{};
     if(options.ifMatch&&current?.etag!==options.ifMatch)throw conflict('BlobPreconditionFailedError');
     if(!options.ifMatch&&options.allowOverwrite!==true&&current)throw conflict('BlobAlreadyExistsError');
     const bytes=Buffer.from(change.bytes),encrypted=seal(bytes,path);
-    const {json:blob}=await call('/git/blobs',{method:'POST',data:{content:encrypted.toString('base64'),encoding:'base64'}});
-    const e={path,sha:blob.sha,etag:randomUUID(),size:bytes.length,expiresAt:options.ttlDays?now()+options.ttlDays*86400000:null};
-    index.entries[id]=e;tree.push({path:'objects/'+id+'.bin',mode:'100644',type:'blob',sha:blob.sha});saved.push({entry:e,bytes});changed=true;
+    const shas=[];
+    for(let offset=0;offset<encrypted.length;offset+=GIT_PART_BYTES){
+     const piece=encrypted.subarray(offset,offset+GIT_PART_BYTES);
+     const {json}=await call('/git/blobs',{method:'POST',data:{content:piece.toString('base64'),encoding:'base64'}});
+     tree.push(treePart(shas.length,json.sha));shas.push(json.sha);
+    }
+    for(let i=shas.length;i<oldCount;i++)tree.push(treePart(i,null));
+    const e={path,sha:shas[0],...(shas.length>1&&{extraShas:shas.slice(1)}),etag:randomUUID(),size:bytes.length,expiresAt:options.ttlDays?now()+options.ttlDays*86400000:null};
+    index.entries[id]=e;saved.push({entry:e,bytes});changed=true;
    }
    if(!changed)return [];
    const encrypted=seal(Buffer.from(JSON.stringify(index)),'index');
