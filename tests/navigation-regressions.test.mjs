@@ -1,3 +1,4 @@
+import {expertList} from '../public/cabinets.js';
 import { sortDocumentsByActivity } from '../shared/freshness.mjs';
 import { regions } from '../public/npa-intake.js';
 import vm from 'node:vm';
@@ -112,4 +113,25 @@ test('Expert home lists accessible unfinished cases and conclusions retain compl
  assert.match(menu(),/data-expert-queue-dot hidden>/);
  context.state.account.role='official';token='experts';vm.runInContext('render()',context);assert.match(output.innerHTML,/Expert list/);
  assert.match(expertDashboard(cases,{mode:'demo'}),/Демонстрационные показатели/);
+});
+
+ test('Received conclusion opens the matching case only after confirmation',()=>{
+ const context={state:{expertCases:[{id:'other',runId:'other-run',status:'confirmed'},{id:'draft',runId:'r',status:'reviewing'}]},esc:String,B:(action,label,style,attrs)=>`<button data-action="${action}" ${attrs}>${label}</button>`};
+ vm.createContext(context);vm.runInContext(extract('function receivedConclusionAction','function historyPage'),context);
+ assert.equal(vm.runInContext("receivedConclusionAction({id:'r'})",context),'');
+ assert.equal(vm.runInContext('receivedConclusionAction(null)',context),'');
+ context.state.expertCases.push({id:'received',runId:'r',status:'confirmed'});
+ const html=vm.runInContext("receivedConclusionAction({id:'r'})",context);
+ assert.match(html,/data-case="received"/);assert.match(html,/expert-conclusion-open/);assert.match(html,/Открыть заключение эксперта/);
+ assert.ok(!html.includes('other'));
+ assert.match(source, /state.expertTab=\{caseId:b.dataset.case,tab:'conclusion'\};go\('expert-case\/'\+b.dataset.case\)/);
+ });
+
+test('Filtered received list opens conclusion while unfinished cases retain their ordinary route',()=>{
+ const cases=[{id:'ready',name:'Нужное дело',status:'confirmed'},{id:'draft',name:'В работе',status:'reviewing'}];
+ const html=expertList(cases,'confirmed');
+ assert.match(html,/data-action="expert-conclusion-open" data-case="ready"/);
+ assert.match(html,/>Открыть заключение эксперта<\/a>/);
+ assert.ok(!html.includes('#expert-case/draft'));
+ assert.ok(!expertList(cases,'reviewing').includes('data-action="expert-conclusion-open"'));
 });
