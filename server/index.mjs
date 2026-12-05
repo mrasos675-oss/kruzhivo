@@ -65,7 +65,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
   const envConnection = process.env.LLM_PROVIDER ? { provider: process.env.LLM_PROVIDER, baseUrl: process.env.LLM_BASE_URL, protocol: process.env.LLM_PROTOCOL || 'chat-completions', model: process.env.LLM_MODEL || '', jsonMode: process.env.LLM_JSON_MODE !== 'false' } : null;
   let connection = normalizeConnection(initialConnection || (!hosted && envConnection) || (initialKey ? legacyConnection(initialModel) : emptyConnection()), { allowEmptyModel: true }); const jobs = new Map();
   // An interrupted process never leaves a run looking as if it were still running.
-  if (!hosted) await store.change(db => { for (const d of db.documents) for (const r of d.runs) if (r.status === 'running') { finishInterrupted(r, 'failed', 'Сервер перезапущен. Частичные результаты сохранены; создайте новый запуск.'); } });
+  if (!hosted) await store.change(db => { for (const d of db.documents) for (const r of d.runs) if (r.status === 'running') { finishInterrupted(r, 'failed', 'Сервер перезапущен. Создайте новый запуск.'); } });
   const expertReview=createExpertReview(reviewStore||store,actorId,{trainingReader});
   const queueOptions = queueExpert && {
     expertId: 'account:' + queueExpert.id,
@@ -149,7 +149,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         return { d, r: current, v };
       });
     }
-    catch (e) { await store.change(db => { const x = locate(db, runId).r; if (x.status === 'running'&&(!lease||x.execution?.token===lease||x.execution?.token===null)) { finishInterrupted(x, 'failed', e.name === 'TimeoutError' ? 'Превышено время ожидания этапа. Завершённые этапы сохранены; можно продолжить проверку.' : e.status ? e.message : 'Проверка прервана. Завершённые этапы сохранены; можно продолжить проверку.'); } }); }
+    catch (e) { await store.change(db => { const x = locate(db, runId).r; if (x.status === 'running'&&(!lease||x.execution?.token===lease||x.execution?.token===null)) { finishInterrupted(x, 'failed', e.name === 'TimeoutError' ? 'Превышено время ожидания этапа. Можно продолжить проверку.' : e.status ? e.message : 'Проверка прервана. Можно продолжить проверку.'); } }); }
     finally { jobs.delete(runId); if(permit&&!pending&&(locate(await store.read(),runId).r.status!=='running'))await credentials.release(permit); if(!pending)await saveRunResult(runId); }
   }
   const canEditSources=()=>account?account.role==='expert':!hosted||access?.canManage===true;
@@ -336,7 +336,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         return json(res,202,{id:resumed.id});
       }
       m = p.match(/^\/api\/runs\/([^/]+)\/cancel$/);
-      if (req.method === 'POST' && m) { jobs.get(m[1])?.abort(); await store.change(db => { const r = locate(db, m[1]).r; if (r.status !== 'running') throw fail('Этот запуск уже завершён.', 409); finishInterrupted(r, 'cancelled', 'Запуск остановлен специалистом. Завершённые этапы сохранены.'); }); return json(res, 200, { ok: true }); }
+      if (req.method === 'POST' && m) { jobs.get(m[1])?.abort(); await store.change(db => { const r = locate(db, m[1]).r; if (r.status !== 'running') throw fail('Этот запуск уже завершён.', 409); finishInterrupted(r, 'cancelled', 'Запуск остановлен специалистом.'); }); return json(res, 200, { ok: true }); }
       m = p.match(/^\/api\/runs\/([^/]+)\/findings\/([^/]+)$/);
       if (req.method === 'PUT' && m) {
         const b = await jsonBody(req); if (!['confirmed', 'modified', 'rejected', 'pending'].includes(b.status)) throw fail('Некорректный статус решения.', 400);
