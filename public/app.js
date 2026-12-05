@@ -244,7 +244,7 @@ function resultsPage(id) {
 }
 
 function runningPage(x) {const {r,d}=x;return shell(`${head('Проверяем документ',meta(x))}${stepper(3)}<p class="step-caption">Шаг 3 из 3 · Анализ текста</p><div class="stack">${notice('Проверка выполняется','Ход этой проверки обновляется каждые 30 секунд. Анализ продолжается на сервере.')}<div class="card run-progress" data-analysis-run="${r.id}">${[['analyst','Аналитик — 12 факторов'],['reviewer','Проверяющий — поиск возражений'],['editor','Редактор — проект правки']].map(([k,n])=>`<p>${r.stages[k]==='completed'?'✓':r.stages[k]==='running'?'●':'○'} ${n} · ${esc(labels[r.stages[k]]||'Выполняется')}</p>`).join('')}</div><div class="actions">${A('#documents','К документам')}${A(`#run-details/${r.id}`,'Состав и ход проверки')}${B('cancel','Остановить проверку','danger',`data-run="${r.id}"`)}</div></div>${modeCaption(r)}`,'documents','Проверяем документ');}
-function errorPage(x) {return shell(`${head('Проверка не завершена',meta(x))}<div class="stack">${notice(labels[x.r.status],runErrorText(x.r),'error')}${x.r.findings.length?notice('Частичные результаты сохранены',`Завершённые этапы вернули ${x.r.findings.length} замечания. Завершённые этапы можно сохранить и продолжить проверку с прерванного этапа.`):''}<div class="actions">${x.d.runs.at(-1)?.id===x.r.id?B('resume-run','Продолжить проверку','primary',`data-run="${x.r.id}"`):''}${A(`#rerun/${x.d.id}/${x.v.id}`,'Начать заново')}${A('#documents','К документам')}${A(`#report/${x.r.id}`,'Отчёт')}${A(`#run-details/${x.r.id}`,'Состав и ход проверки')}</div></div>`,'documents','Проверка не завершена');}
+function errorPage(x) {return shell(`${head('Проверка не завершена',meta(x))}<div class="stack">${notice('Ошибка',runErrorText(x.r),'error')}<div class="actions">${x.d.runs.at(-1)?.id===x.r.id?B('resume-run','Продолжить проверку','primary',`data-run="${x.r.id}"`):''}${A(`#rerun/${x.d.id}/${x.v.id}`,'Начать заново')}${A('#documents','К документам')}${A(`#report/${x.r.id}`,'Отчёт')}${A(`#run-details/${x.r.id}`,'Состав и ход проверки')}</div></div>`,'documents','Проверка не завершена');}
 function findingReviewSummaryHtml(finding) {
  const lines=findingReviewSummary(finding);
  return lines.length ? `<section class="card" aria-label="Итоги перепроверки">${lines.map(([label,value])=>`<p><strong>${esc(label)}</strong> · ${esc(value)}</p>`).join('')}</section>` : '';
@@ -266,7 +266,13 @@ function documentRunStatus(r){
 }
 function runErrorText(r){
  const reason=/цитата.*не найдена/i.test(r.error||'')?'Не удалось подтвердить цитату модели в исходном тексте. Проверка точности цитат остановила этот запуск.':r.error||'Не удалось завершить проверку. Попробуйте повторить запуск.';
- return reason+' Ошибка относится к этому запуску, а не является характеристикой НПА.';
+ const stages=[['analyst','Аналитик'],['reviewer','Проверяющий'],['editor','Редактор']];
+ const completed=stages.filter(([key])=>r.stages?.[key]==='completed').map(([,name])=>name);
+ const interrupted=stages.find(([key])=>['running','failed'].includes(r.stages?.[key]))||stages.find(([key])=>!['completed','skipped'].includes(r.stages?.[key]));
+ const progress=interrupted?` Полный ответ этапа «${interrupted[1]}» не получен.`:'';
+ const saved=completed.length?` Сохранены результаты этапов: ${completed.join(', ')}.`:'';
+ const findings=r.findings?.length?` Сохранено замечаний: ${r.findings.length}.`:' Замечания ещё не сформированы.';
+ return 'Документ сохранён.'+progress+saved+findings+' '+reason+' Проверка не завершена; вывод об отсутствии замечаний сделать нельзя.';
 }
 function documentActionLog(d){
  const events=(d.actionLog||[]).map(e=>({...e,href:'#run/'+e.runId+'/'+Math.max(0,d.runs.find(r=>r.id===e.runId)?.findings.findIndex(f=>f.id===e.findingId)??0),title:({confirmed:'Подтвердил замечание',modified:'Изменил замечание',rejected:'Отклонил замечание',pending:'Вернул замечание на рассмотрение'})[e.action]||'Сохранил решение'}));
