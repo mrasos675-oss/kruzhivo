@@ -27,3 +27,19 @@ export function findingReviewSummary(finding) {
     ...(finding.editor?.nextStep ? [['Что сделать дальше', finding.editor.nextStep]] : [])
   ];
 }
+
+// Count saved evidence and usable drafts, never agent completion events.
+export function resultIndicators(run) {
+  const findings = run.findings || [];
+  const hasBasis = finding => finding.review?.verdict === 'supported' &&
+    (finding.basis || []).some(entry => (run.sources || []).some(source =>
+      source.id === entry.sourceId && source.active && source.verified &&
+      entry.quote?.trim() && source.text?.includes(entry.quote)));
+  return {
+    observations: findings.length,
+    legalGrounds: findings.filter(hasBasis).length,
+    readyEdits: findings.filter(finding => hasBasis(finding) &&
+      finding.editor?.status === 'prepared' && finding.editor.proposal?.trim() &&
+      finding.editor.meaning === 'preserved' && !finding.editor.requiresLegalReview).length,
+  };
+}

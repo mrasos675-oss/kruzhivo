@@ -1,4 +1,4 @@
-import { documentFormat, decodeUpload, extractDocument, originalPath } from './document-upload.mjs';
+import { documentFormat, decodeUpload, prepareDocument, originalPath } from './document-upload.mjs';
 import { mkdir, writeFile, readFile, rm, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -14,9 +14,9 @@ export async function createOriginals(dataDir) {
       for (const [key, entry] of pending) if (Date.now() - entry.at > 30 * 60 * 1000) pending.delete(key);
       if (pending.size >= 20) throw fail('Слишком много подготовленных файлов. Повторите через 30 минут.', 429);
       const extension = documentFormat(fileName), bytes = decodeUpload(base64);
-      const text = await extractDocument(bytes, fileName), uploadId = randomUUID();
-      pending.set(uploadId, { bytes, text, fileName, extension, at: Date.now() });
-      return { text, uploadId, fileName, size: bytes.length };
+      const prepared = await prepareDocument(bytes, fileName), uploadId = randomUUID();
+      pending.set(uploadId, { bytes, ...prepared, fileName, extension, at: Date.now() });
+      return { ...prepared, uploadId, fileName, size: bytes.length };
     },
     async prepared(uploadId) {
       const entry = pending.get(uploadId);
@@ -31,7 +31,7 @@ export async function createOriginals(dataDir) {
       pending.delete(uploadId);
       const fileId = randomUUID();
       await writeFile(join(dir, `${fileId}.${entry.extension}`), entry.bytes, { mode: 0o600, flag: 'wx' });
-      version.original = { fileId, extension: entry.extension, fileName: entry.fileName, size: entry.bytes.length, sha256: createHash('sha256').update(entry.bytes).digest('hex') };
+      version.original = { ...(entry.pdfPages && { pdfPages: entry.pdfPages }), fileId, extension: entry.extension, fileName: entry.fileName, size: entry.bytes.length, sha256: createHash('sha256').update(entry.bytes).digest('hex') };
       version.fileName = entry.fileName;
     },
     async discard(version) { if (version.original) await rm(join(dir, originalPath(version.original)), { force: true }); },

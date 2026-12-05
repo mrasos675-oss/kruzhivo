@@ -630,6 +630,12 @@ dialog{max-height:calc(100dvh - 32px)}
 
 /* Expert workspace: compact case context, persistent panels and a single review. */
 .expert-case-view{display:grid;gap:16px}
+/* Keep review spacing independent of paragraph margins and empty status messages. */
+.expert-review-panel{display:grid;gap:16px}
+.expert-review-panel>:is(p,.expert-review-layout){margin-block:0}
+.expert-review-panel>[role="status"]:empty{display:none}
+.expert-own-findings{display:grid;gap:8px;padding:20px}
+.expert-own-findings>:is(h2,p,.conclusion-text){margin-block:0}
 .case-back-row .btn{padding-inline:0;border:0;box-shadow:none;background:transparent;color:var(--muted);min-height:44px;font-size:.8125rem}
 .case-summary{display:flex;align-items:center;justify-content:space-between;gap:24px}
 .case-summary>div{min-width:0}
@@ -652,12 +658,15 @@ dialog{max-height:calc(100dvh - 32px)}
 .expert-review-layout{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:24px;align-items:start}
 .expert-document-column{position:sticky;top:80px;min-width:0}
 .expert-document-column .expert-document{position:static;top:auto;max-height:calc(100dvh - 200px);min-height:260px;overflow:auto;padding:24px;border-radius:8px;font-size:.9375rem;line-height:1.8;scroll-padding-block:16px}
-.case-column-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px}
+.case-column-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px;padding-inline:21px;overflow-wrap:anywhere}
+.expert-document-column .case-column-heading{padding-inline:25px}
+.expert-review-layout :is(h2,h3,p,blockquote,.status){min-width:0;overflow-wrap:anywhere}
+.expert-document-column .expert-document{overflow-wrap:anywhere;white-space:pre-wrap}
 .case-column-heading h2{font-size:1rem;line-height:1.5;margin:0}
 .expert-findings-column{min-width:0}
 .expert-findings-list{display:grid;gap:16px}
 .expert-finding{padding:20px;scroll-margin-top:100px}
-.expert-finding-head{display:flex;gap:12px;align-items:center;justify-content:space-between}
+.expert-finding-head{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
 .expert-finding-head h3{margin:0;font-size:.9375rem;line-height:1.5}
 .expert-finding-head .status{font-size:.6875rem;line-height:1.5;padding:4px 8px}
 .expert-finding-point{font-size:.75rem!important;color:var(--muted);margin:4px 0 12px}
@@ -728,6 +737,7 @@ dialog{max-height:calc(100dvh - 32px)}
  .case-review-caption{font-size:.75rem}
  .expert-document-column .expert-document{padding:18px;max-height:320px;font-size:.9375rem}
  .expert-finding{padding:18px}
+ .expert-review-layout .case-column-heading{padding-inline:19px}
  .expert-finding-head{align-items:flex-start}
  .expert-finding-head h3{font-size:.875rem}
  .expert-verdicts .btn{flex:1 1 90px;font-size:.75rem}
@@ -982,3 +992,63 @@ dialog{max-height:calc(100dvh - 32px)}
 .document-full-text{white-space:pre-wrap;overflow-wrap:anywhere;margin-block-end:12px}
 .document-preview .structure-list{padding-top:12px}
 .document-preview>.actions:empty{display:none}
+
+
+/* Running analysis: compact rhythm within sections, clear gap before status. */
+.content:has(.run-progress){padding-top:20px}
+.content:has(.run-progress)>.page-head{margin-bottom:16px}
+.content:has(.run-progress)>.stepper{margin-bottom:12px}
+.content:has(.run-progress)>.step-caption{margin:0 0 24px}
+.content:has(.run-progress)>.stack{gap:16px}
+.content:has(.run-progress) .run-progress{display:grid;gap:12px;padding:20px}
+.content:has(.run-progress) .run-progress p{margin:0;overflow-wrap:anywhere}
+.content:has(.run-progress)>.stack>.actions{gap:12px}
+@media(max-width:768px){
+ .content:has(.run-progress){padding-top:16px}
+ .content:has(.run-progress)>.stack>.actions{display:grid;grid-template-columns:minmax(0,1fr)}
+ .content:has(.run-progress)>.stack>.actions>.btn{width:100%}
+}
+
+.content:has(.run-progress)>.stack>*{margin-block:0}
+
+/* Sign-out follows navigation sizing in both sidebar states. */
+.sidebar-footer{padding-top:8px}
+.sidebar-footer .sidebar-logout{display:flex;align-items:center;gap:8px;min-height:44px;padding:11px 12px;font-size:.875rem;font-weight:500;line-height:1.45}
+.sidebar-logout .logout-icon{flex-shrink:0}
+@media(min-width:769px){
+ .sidebar-collapsed .sidebar-footer .sidebar-logout{flex-direction:column;gap:2px;padding:8px 4px;font-size:.6875rem;line-height:1.35}
+}
+
+.checks-filters{display:flex;align-items:center;gap:12px;flex:1 1 540px;flex-wrap:wrap;justify-content:flex-end;min-width:0}
+.history-page .checks-filters .checks-search{flex:1 1 220px;order:0}
+.checks-status{flex:0 1 250px;min-width:0}
+.checks-status select{width:100%;min-height:44px;margin:0}
+@media(max-width:768px){.checks-filters{flex-basis:100%}.checks-status{flex:1 1 200px}}
+
+/* Equal queue actions; text identifies the action independently of colour. */
+.expert-catalog .expert-catalog-action{
+ display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;
+ width:160px;min-height:44px;padding:10px 12px;margin:0;
+ font-size:.875rem;line-height:1.4;font-weight:600;white-space:nowrap;
+ background:var(--tint);color:var(--accent);border:1px solid var(--accent);
+ text-align:center;text-decoration:none;
+}
+.expert-catalog .expert-catalog-action:is(:hover,:focus-visible){
+ background:var(--accent-hover);color:var(--surface);border-color:var(--accent-hover);
+}
+.expert-catalog .expert-catalog-action:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.expert-catalog .expert-catalog-action:disabled{
+ background:var(--tint);color:var(--muted);border-style:dashed;cursor:not-allowed;
+}
+@media(max-width:650px){.expert-catalog td:last-child .expert-catalog-action{width:100%}}
+
+/* Emphasize the final expert outcome on screen only. */
+@media screen {
+  .conclusion-text .expert-final-outcome { font-weight: 700; }
+}
+@media print {
+  .conclusion-text .expert-final-outcome { font-weight: inherit; }
+}
+
+/* Separate run navigation from the saved run details. */
+.run-details-back{margin-bottom:20px}

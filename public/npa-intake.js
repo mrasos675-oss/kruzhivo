@@ -88,7 +88,7 @@ export const regions = `Республика Адыгея
 Чукотский автономный округ
 Ямало-Ненецкий автономный округ`.split('\n');
 
-export function inferNpa(text) {
+export function inferNpa(text, fileName = '') {
  const lines=text.split(/\r?\n/).map(line=>line.trim().replace(/^#\s+/, '')).filter(Boolean).slice(0,30);
  const kindIndex=lines.findIndex(line=>/^(постановление|распоряжение|приказ|решение|закон|указ)\s*$/iu.test(line.replace(/\s+/g,'')));
  const firstLine=lines[0]||'';
@@ -112,13 +112,24 @@ export function inferNpa(text) {
  const municipality=locality?capitalize(locality)+' '+(cases[unit]||unit):'';
  const normalized=value=>value.toLowerCase().replaceAll('ё','е');
  const comparable=value=>normalized(value).replace(/ская область$/,'ской област').replace(/цкий автономный округ$/,'цкого автономного округа');
- const matches=regions.filter(region=>{
-  const source=normalized(header);
+ const filenameTitle=fileName.replace(/\.[^.]+$/,'').replace(/[_]+/g,' ');
+ const identifyingTitle=title||firstLine||filenameTitle;
+ const issuer=header || firstLine;
+ const matchesIn=value=>regions.filter(region=>{
+  const source=normalized(value);
   const name=normalized(region),declined=comparable(region);
+  if(region==='Санкт-Петербург' && /(?:^|[^а-я])санкт[-‑–—]петербург(?:а|е|у|ом)?(?=$|[^а-я])/u.test(source))return true;
   return new RegExp('(?:^|[^\\p{L}])'+name.replace(/[()]/g,'\\$&')+'(?=$|[^\\p{L}])','u').test(source)||(declined!==name&&source.includes(declined));
  });
+ const fromHeader=matchesIn(issuer);
+ const matches=fromHeader.length ? fromHeader : matchesIn(identifyingTitle+' '+filenameTitle);
  const region=matches.length===1?matches[0]:'';
- const level=municipality||/муниципальн/iu.test(header)?'Муниципальный':/правительств[оа] российской федерации|президент российской федерации/iu.test(header)?'Федеральный':region&&/правительств|губернатор|законодательн/iu.test(header)?'Региональный':'';
+ const officialTitle=(issuer+' '+identifyingTitle+' '+filenameTitle).trim();
+ const federal=/правительств[оа] российской федерации|президент[а]? российской федерации|^(?:российская федерация\s+)?федеральный (?:конституционный )?закон/iu.test(issuer||filenameTitle);
+ const municipal=Boolean(municipality)||/муниципальн(?:ый|ого) (?:округ|район)|городск(?:ой|ого) округ/iu.test(officialTitle);
+ const regional=region && /закон|правительств|губернатор|законодательн|постановление|приказ/iu.test(officialTitle);
+ const level=federal?'Федеральный':municipal?'Муниципальный':regional?'Региональный':'';
+
  const kind=({постановление:'Постановление',распоряжение:'Распоряжение',решение:'Решение',приказ:'Приказ',закон:'Закон',указ:'Указ'})[rawKind]||'';
- return {title,kind,level,region,municipality};
+ return {title,kind,level,region:federal?'':region,municipality:federal?'':municipality};
 }

@@ -15,3 +15,11 @@ test('Extracts the full multiline title and municipal details from a DOCX', () =
 test('Leaves unknown metadata blank', () => {
  assert.deepEqual(inferNpa('АДМИНИСТРАЦИЯ\n1. Текст документа'),{title:'',kind:'',level:'',region:'',municipality:''});
 });
+
+test('Suggests jurisdiction from the title, leaves ambiguous regions for manual choice',()=>{
+ assert.equal(inferNpa('Закон Санкт-Петербурга\nО бюджете').level,'Региональный');
+ assert.equal(inferNpa('Закон Санкт-Петербурга\nО бюджете').region,'Санкт-Петербург');
+ assert.equal(inferNpa('ФЕДЕРАЛЬНЫЙ ЗАКОН\nО бюджете').level,'Федеральный');
+ assert.equal(inferNpa('','Постановление_Московской области.pdf').region,'Московская область');
+ assert.equal(inferNpa('Соглашение Тульской области и Московской области').region,'');
+});
