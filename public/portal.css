@@ -630,6 +630,12 @@ dialog{max-height:calc(100dvh - 32px)}
 
 /* Expert workspace: compact case context, persistent panels and a single review. */
 .expert-case-view{display:grid;gap:16px}
+/* Keep review spacing independent of paragraph margins and empty status messages. */
+.expert-review-panel{display:grid;gap:16px}
+.expert-review-panel>:is(p,.expert-review-layout){margin-block:0}
+.expert-review-panel>[role="status"]:empty{display:none}
+.expert-own-findings{display:grid;gap:8px;padding:20px}
+.expert-own-findings>:is(h2,p,.conclusion-text){margin-block:0}
 .case-back-row .btn{padding-inline:0;border:0;box-shadow:none;background:transparent;color:var(--muted);min-height:44px;font-size:.8125rem}
 .case-summary{display:flex;align-items:center;justify-content:space-between;gap:24px}
 .case-summary>div{min-width:0}
