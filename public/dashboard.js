@@ -26,7 +26,7 @@ export function officialDashboard(db,cases,options={}){
  const conclusions = demo ? runs.filter(r => r.status === 'completed' && r.pending === 0).length
    : officialCases.filter(c => c.status === 'confirmed').length;
 
- return `<div class="stack">${recentActions(db)}${dashboardFilters(options)}${explanation(demo)}<div class="metric-grid">${metric('Загружено документов', docs.length)}${metric('ИИ: в работе / готово', running + ' / ' + completed, 'Запуски анализа')}${metric('Передано эксперту', forwarded, 'Дела в ожидании и в работе')}${metric('Подтверждено экспертом', conclusions, 'Заключения')}</div>${activityChart(runs)}</div>`;
+ return `<div class="stack">${recentActions(db,cases)}${dashboardFilters(options)}${explanation(demo)}<div class="metric-grid">${metric('Загружено документов', docs.length)}${metric('ИИ: в работе / готово', running + ' / ' + completed, 'Запуски анализа')}${metric('Передано эксперту', forwarded, 'Дела в ожидании и в работе')}${metric('Подтверждено экспертом', conclusions, 'Заключения')}</div>${activityChart(runs)}</div>`;
 }
 export function expertDashboard(cases,options={}){
  const demo=(options.mode||'real')==='demo';
@@ -38,7 +38,7 @@ export function expertDashboard(cases,options={}){
 }
 
 
-export function recentActions(db){
+export function recentActions(db,cases=[]){
  const events=[];
  const add=(at,label,d,href)=>{const time=Date.parse(at);if(Number.isFinite(time))events.push({at,time,label,name:d.name,href});};
  for(const d of db.documents||[]){
@@ -51,6 +51,16 @@ export function recentActions(db){
    add(r.createdAt,'Проверка запущена',d,target);
    if(r.finishedAt)add(r.finishedAt,({completed:'Проверка завершена',failed:'Ошибка проверки',cancelled:'Проверка остановлена'})[r.status]||'Проверка обновлена',d,target);
    for(const f of r.findings||[])if(f.decision?.savedAt)add(f.decision.savedAt,'Сохранено решение специалиста',d,target);
+  }
+ }
+ const seen=new Set();
+ for(const c of cases){
+  if(c.role!=='official')continue;
+  const d=(db.documents||[]).find(d=>!d.sample&&(d.runs||[]).some(r=>r.id===c.runId));
+  if(!d)continue;
+  for(const v of c.receivedConclusions||[]){
+   const key=JSON.stringify([c.id,v.number]);if(seen.has(key))continue;seen.add(key);
+   add(v.confirmedAt,'Получено заключение эксперта',d,'#expert-case/'+encodeURIComponent(c.id)+'/conclusion-'+v.number);
   }
  }
  events.sort((a,b)=>b.time-a.time||a.href.localeCompare(b.href)||a.label.localeCompare(b.label));

@@ -32,7 +32,9 @@ test('Confirmation freezes an exact conclusion and document version, rejects sta
  const c=await owner.get(id),signed=c.conclusions[0];assert.equal(signed.status,'confirmed');assert.equal(signed.confirmation.documentHash,v.hash);assert.ok(signed.confirmedAt);assert.match(signed.confirmation.textHash,/^[a-f0-9]{64}$/);
  await assert.rejects(expert.save(id,'Перезапись',2),e=>e.status===409);await assert.rejects(expert.sign(id,2),e=>e.status===409);
  await expert.newDraft(id);await expert.save(id,'Второе заключение',0);await expert.sign(id,1);
+ const received=(await owner.list())[0].receivedConclusions;assert.deepEqual(received.map(d=>d.number),[1,2]);assert.equal(received[0].confirmedAt,signed.confirmedAt);
  const after=await expert.get(id);assert.deepEqual(after.conclusions[0],signed);assert.equal(after.conclusions[1].number,2);
+ const page=expertCase({...after,role:'official'},{tab:'conclusion',conclusionNumber:1});assert.match(page, /signed-conclusion" open><summary>Заключение · версия 1/);assert.doesNotMatch(page,/signed-conclusion" open><summary>Заключение · версия 2/);
  const xml=unzipEntry(expertDocx(after,1),'word/document.xml').toString();assert.match(xml,/Первое заключение/);assert.ok(!xml.includes('Второе заключение'));assert.match(xml,/квалифицированной электронной подписи/);assert.ok(!xml.includes('<script>'));
  assert.ok(!expertCase(after).includes('<script>'));
 });
