@@ -127,16 +127,31 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
     const { r, v } = structuredClone(locate(await store.read(), runId)); const key = runKey, selectedModel = r.model;
     permit ||= r.permit;
     let pending=false;
+    const diagnostics = [...(r.providerDiagnostics || [])];
+    const contexts = new Map();
     const update = async (stage, status, patch = {}) => { if (r.mode === 'api' && status === 'running' && (key !== apiKey || !sameDestination(r.connection || connection, connection) || credentials && !(await credentials.valid()))) throw fail('Подключение отключено или заменено. Проверьте настройки API.', 401); return store.change(db => { const current = locate(db, runId).r; if (current.status !== 'running'||lease&&current.execution?.token!==lease) throw fail('Запуск остановлен.', 409); Object.assign(current, patch); current.stages[stage] = status; current.stageTimes ||= {}; current.stageTimes[stage] ||= {}; if (status === 'running') current.stageTimes[stage].startedAt ||= now(); else current.stageTimes[stage].finishedAt = now(); }); };
     try {
       if(permit&&credentials?.touch)await credentials.touch(permit);
       const signal = hosted ? AbortSignal.any([controller.signal, AbortSignal.timeout(dispatchStep?210000:280000)]) : controller.signal;
       await pipeline(r, v.text, {
         singleStage:!!dispatchStep, key, model: selectedModel, connection: r.connection || connection, signal, fetcher,
-        onAttempt: hosted ? (stage, attempt) => {
-          if (attempt.code || attempt.httpStatus >= 400) console.warn('kruzhivo: provider attempt failed', { runId, stage, ...attempt });
-        } : undefined
+        onAttempt: (stage, event) => {
+          const previous = contexts.get(stage) || {};
+          const context = { ...(event.phase === 'connection_wait' ? {} : previous), ...event };
+          contexts.set(stage, context);
+          if (event.phase === 'text_fragment') {
+            const first = diagnostics.findLast(row => row.stage === stage && row.attempt === context.attempt && row.phase === 'first_text');
+            if (first) first.lastFragmentAt = event.at;
+            return;
+          }
+          if (!event.phase) return;
+          const row = { ...context, runId, stage };
+          if (event.phase === 'first_text') row.lastFragmentAt = event.at;
+          diagnostics.push(row);
+          if (hosted) console.info('kruzhivo: provider diagnostic', row);
+        }
       }, update);
+      await store.change(db => { locate(db, runId).r.providerDiagnostics = diagnostics; });
       if(dispatchStep&&nextStage(r)){
         await store.change(db=>{const current=locate(db,runId).r;if(current.status!=='running'||current.execution?.token!==lease)throw fail('Запуск остановлен.',409);current.execution={token:null,expiresAt:Date.now()+90000};});
         await dispatchStep(runId);pending=true;return;
@@ -150,7 +165,11 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       });
     }
     catch (e) { await store.change(db => { const x = locate(db, runId).r; if (x.status === 'running'&&(!lease||x.execution?.token===lease||x.execution?.token===null)) { finishInterrupted(x, 'failed', e.name === 'TimeoutError' ? 'Превышено время ожидания этапа. Завершённые этапы сохранены; можно продолжить проверку.' : e.status ? e.message : 'Проверка прервана. Завершённые этапы сохранены; можно продолжить проверку.'); } }); }
-    finally { jobs.delete(runId); if(permit&&!pending&&(locate(await store.read(),runId).r.status!=='running'))await credentials.release(permit); if(!pending)await saveRunResult(runId); }
+    finally {
+      try {
+        if (!pending) await store.change(db => { locate(db, runId).r.providerDiagnostics = diagnostics; });
+      } catch { console.error('kruzhivo: diagnostics save failed', { runId, phase: 'diagnostics_save_failed' }); }
+      jobs.delete(runId); if(permit&&!pending&&(locate(await store.read(),runId).r.status!=='running'))await credentials.release(permit); if(!pending)await saveRunResult(runId); }
   }
   const canEditSources=()=>account?account.role==='expert':!hosted||access?.canManage===true;
   const availableSources=async(workspace)=>{

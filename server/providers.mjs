@@ -106,7 +106,7 @@ async function responseJson(response) {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch (e) { if (e.status) throw e; throw fail('Провайдер вернул некорректный ответ. Проверьте адрес и формат API.', 502); }
 }
-async function streamedCompletion(response) {
+async function streamedCompletion(response, report = () => {}) {
   const decoder = new TextDecoder();
   // The SSE envelope also carries metadata and reasoning fragments. Count
   // model text separately so the framing does not consume the result budget.
@@ -115,12 +115,14 @@ async function streamedCompletion(response) {
   const consume = frame => {
     const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
     if (!data) return;
-    if (data === '[DONE]') { done = true; return; }
+    if (data === '[DONE]') { done = true; report({ phase: 'transfer_completed' }); return; }
     const event = JSON.parse(data);
+    if (event.id) report({ providerRequestId: event.id });
     if (event.error) throw fail('Polza прервал поток ответа.', 502);
     const choice = event.choices?.[0];
     const delta = choice?.delta?.content;
-    if (typeof delta === 'string') {
+    if (typeof delta === 'string' && delta.length) {
+      report({ phase: content ? 'text_fragment' : 'first_text' });
       resultBytes += Buffer.byteLength(delta);
       if (resultBytes > maxResultBytes) throw fail('Текст ответа провайдера слишком большой.', 502);
       content += delta;
@@ -140,8 +142,11 @@ async function streamedCompletion(response) {
       }
     }
     consume(buffer + decoder.decode());
+    if (!done && !finishReason) throw fail('Ответ модели не завершён: поток Polza оборван.', 502);
+    if (!done) report({ phase: 'transfer_completed' });
     return { content, finishReason };
   } catch (error) {
+    report({ phase: 'stream_failed', code: content ? 'STREAM_INTERRUPTED' : 'FIRST_TEXT_FAILED' });
     if (error.status) throw error;
     throw fail('Поток ответа Polza не удалось прочитать до конца.', 502);
   }
@@ -163,17 +168,27 @@ function networkCode(error, signal) {
 export async function requestProvider(connection, key, system, payload, { fetcher, signal, onAttempt, stream = false } = {}) {
   const c = normalizeConnection(connection), request = providerRequest(c, key, system, payload, { stream });
   const options = { method: 'POST', redirect: 'manual', dispatcher, signal, headers: request.headers, body: JSON.stringify(request.body) };
+  let attempt = 0, report = () => {};
   const send = async () => {
+    attempt++;
+    let providerRequestId;
+    report = event => {
+      const candidate = event.providerRequestId;
+      if (typeof candidate === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(candidate) && !candidate.includes(key)) providerRequestId = candidate;
+      const { providerRequestId: ignored, ...safe } = event;
+      onAttempt?.({ ...safe, attempt, ...(providerRequestId ? { providerRequestId } : {}), at: new Date().toISOString() });
+    };
+    report({ phase: 'connection_wait' });
     signal?.throwIfAborted();
     const start = performance.now();
     let response;
     try { response = await (fetcher || networkFetch)(request.url, options); }
     catch (error) {
-      onAttempt?.({ code: networkCode(error, signal), elapsedMs: Math.round(performance.now() - start) });
+      report({ phase: 'connection_failed', code: networkCode(error, signal), elapsedMs: Math.round(performance.now() - start) });
       signal?.throwIfAborted();
       return null;
     }
-    onAttempt?.({ httpStatus: response.status, elapsedMs: Math.round(performance.now() - start) });
+    report({ phase: 'headers_received', providerRequestId: response.headers?.get('x-request-id') || response.headers?.get('request-id'), httpStatus: response.status, elapsedMs: Math.round(performance.now() - start) });
     return response;
   };
   let response = await send();
@@ -194,7 +209,7 @@ export async function requestProvider(connection, key, system, payload, { fetche
     throw fail(response.status >= 300 && response.status < 400 ? 'API вернул перенаправление. Укажите конечный адрес сервиса.' : errors[response.status] || 'API временно недоступен. Предыдущие результаты сохранены.', 502);
   }
   if (request.body.stream && response.headers.get('content-type')?.includes('text/event-stream')) {
-    try{return { ...await streamedCompletion(response), connection: c };}catch(error){signal?.throwIfAborted();throw error;}
+    try{return { ...await streamedCompletion(response, report), connection: c };}catch(error){signal?.throwIfAborted();throw error;}
   }
   const data = await responseJson(response);
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw fail('Провайдер вернул некорректную структуру ответа.', 502);

@@ -120,11 +120,18 @@ export async function completion(system, payload, options) {
   const connection = normalizeConnection(options.connection || legacyConnection(options.model));
   const { content, finishReason } = await requestProvider(connection, options.key, system, payload, { fetcher: options.fetcher, stream: connection.provider === 'polza', onAttempt: options.onAttempt, signal: AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(connection.provider === 'polza' ? 165000 : 120000)]) });
   if (typeof content === 'string' && options.key && content.includes(options.key)) throw fail('Ответ провайдера содержит недопустимые данные и не сохранён.', 502);
-  if (options.onResponse && typeof content === 'string') await options.onResponse({ model: connection.model, provider: connection.provider, protocol: connection.protocol, requestHash: createHash('sha256').update(JSON.stringify({ system, payload, connection })).digest('hex'), response: content, finishReason, at: new Date().toISOString() });
+  const report = phase => options.onAttempt?.({ phase, at: new Date().toISOString() });
+  report('response_received');
+  if (options.onResponse && typeof content === 'string') {
+    report('saving_response');
+    try { await options.onResponse({ model: connection.model, provider: connection.provider, protocol: connection.protocol, requestHash: createHash('sha256').update(JSON.stringify({ system, payload, connection })).digest('hex'), response: content, finishReason, at: new Date().toISOString() }); report('response_saved'); }
+    catch (error) { report('response_save_failed'); throw error; }
+  }
+  report('parsing_response');
   if (finishReason !== 'stop') throw fail('Ответ модели не завершён. Данные не приняты.', 502);
   if (typeof content !== 'string') throw fail('API не вернул текстовый ответ. Проверьте формат API и текстовую модель.', 502);
   const fenced = content.trim().match(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i);
-  try { return JSON.parse(fenced ? fenced[1] : content); } catch { throw fail('Модель не вернула корректный JSON. Данные не приняты.', 502); }
+  try { const parsed = JSON.parse(fenced ? fenced[1] : content); report('response_parsed'); return parsed; } catch { report('response_parse_failed'); throw fail('Модель не вернула корректный JSON. Данные не приняты.', 502); }
 }
 
 
