@@ -23,9 +23,3 @@ export function pdfReading(pages) {
   if (missing.length === pages.length) return 'Текстовый слой отсутствует на всех страницах ('+pages.length+'). Для анализа нужен оригинал и модель с поддержкой изображений страниц.';
   return 'Смешанный PDF. Страницы без текстового слоя: '+missing.join(', ')+'. Всего страниц: '+pages.length+'.';
 }
-export const pdfModel = 'google/gemini-2.5-flash-lite';
-export function documentConnection(connection, fileName) {
-  if (connection?.provider === 'polza' && connection.protocol === 'chat-completions' && /\.pdf$/i.test(fileName) && !originalSupport(connection,fileName).supported)
-    return { ...connection, model: pdfModel };
-  return connection;
-}
