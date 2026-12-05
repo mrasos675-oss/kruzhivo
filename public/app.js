@@ -91,6 +91,7 @@ async function refresh({sessionOnly=false,knownSession}={}) {
   ]);
   state.db = database;
   state.account = database.account || session.user;
+  state.analysisSync = Object.fromEntries((state.db.documents||[]).flatMap(d=>d.runs.map(r=>[r.id,{at:Date.now(),error:false}])));
   state.expertCases = expertCases.cases;
   const [page, id] = route();
   if (page === 'expert-case') state.expertCase = await api('expert-cases/' + id);
@@ -243,7 +244,7 @@ function resultsPage(id) {
  ${documentActionLog(d)}</div>`,'documents','Результаты проверки',{checksNavigation:false});
 }
 
-function runningPage(x) {const {r,d}=x;return shell(`${head('Проверяем документ',meta(x))}${stepper(3)}<p class="step-caption">Шаг 3 из 3 · Анализ текста</p><div class="stack">${notice('Проверка выполняется','Ход этой проверки обновляется каждые 30 секунд. Анализ продолжается на сервере.')}<div class="card run-progress" data-analysis-run="${r.id}">${[['analyst','Аналитик — 12 факторов'],['reviewer','Проверяющий — поиск возражений'],['editor','Редактор — проект правки']].map(([k,n])=>`<p>${r.stages[k]==='completed'?'✓':r.stages[k]==='running'?'●':'○'} ${n} · ${esc(labels[r.stages[k]]||'Выполняется')}</p>`).join('')}</div><div class="actions">${A('#documents','К документам')}${A(`#run-details/${r.id}`,'Состав и ход проверки')}${B('cancel','Остановить проверку','danger',`data-run="${r.id}"`)}</div></div>${modeCaption(r)}`,'documents','Проверяем документ');}
+function runningPage(x) {const {r,d}=x;return shell(`${head('Проверяем документ',meta(x))}${stepper(3)}<p class="step-caption">Шаг 3 из 3 · Анализ текста</p><div class="stack">${state.analysisSync?.[r.id]?.error?notice('Статус проверки неизвестен','Ниже показан последний полученный ход анализа.'):notice('Проверка выполняется','Ход этой проверки обновляется каждые 30 секунд. Анализ продолжается на сервере.')}${analysisSyncNotice(r.id)}<div class="card run-progress" data-analysis-run="${r.id}">${[['analyst','Аналитик — 12 факторов'],['reviewer','Проверяющий — поиск возражений'],['editor','Редактор — проект правки']].map(([k,n])=>`<p>${r.stages[k]==='completed'?'✓':r.stages[k]==='running'?'●':'○'} ${n} · ${esc(labels[r.stages[k]]||'Выполняется')}</p>`).join('')}</div><div class="actions">${A('#documents','К документам')}${A(`#run-details/${r.id}`,'Состав и ход проверки')}${B('cancel','Остановить проверку','danger',`data-run="${r.id}"`)}</div></div>${modeCaption(r)}`,'documents','Проверяем документ');}
 function errorPage(x) {return shell(`${head('Проверка не завершена',meta(x))}<div class="stack">${notice(labels[x.r.status],runErrorText(x.r),'error')}${x.r.findings.length?notice('Частичные результаты сохранены',`Завершённые этапы вернули ${x.r.findings.length} замечания. Завершённые этапы можно сохранить и продолжить проверку с прерванного этапа.`):''}<div class="actions">${x.d.runs.at(-1)?.id===x.r.id?B('resume-run','Продолжить проверку','primary',`data-run="${x.r.id}"`):''}${A(`#rerun/${x.d.id}/${x.v.id}`,'Начать заново')}${A('#documents','К документам')}${A(`#report/${x.r.id}`,'Отчёт')}${A(`#run-details/${x.r.id}`,'Состав и ход проверки')}</div></div>`,'documents','Проверка не завершена');}
 function findingReviewSummaryHtml(finding) {
  const lines=findingReviewSummary(finding);
@@ -480,6 +481,7 @@ const handlers={
  'expert-catalog-level':b=>{const form=b.closest('form');state.expertCatalog={query:form.elements.query.value,level:b.dataset.level,region:'',municipality:''};render();},
  'expert-catalog-clear-query':()=>{state.expertCatalog={...state.expertCatalog,query:''};render();},
  'expert-catalog-reset':()=>{state.expertCatalog={};render();},
+ 'refresh-status':async()=>{await updateAnalysisStatus();},
  'refresh-expert-cases':async()=>{await refreshExpertCases();render();},
  'demo-login':async b=>{
    state.error='';
@@ -601,7 +603,7 @@ async function perform(fn,button) {
    if(button?.isConnected){button.disabled=!!disabled;label.textContent=original;button.removeAttribute('aria-busy');}
  }
 }
-document.addEventListener('click',event=>{const button=event.target.closest('[data-action]');if(button){event.preventDefault();const fn=handlers[button.dataset.action];if(fn){if(['sidebar-toggle','menu','modal-close','discard','settings','source-new','source-edit','source-verify','edit-focus'].includes(button.dataset.action)){try{const result=fn(button);if(result?.catch)result.catch(error=>toast(error.message));}catch(error){toast(error.message);}}else void perform(()=>fn(button),button);}return;}const a=event.target.closest('a[href]');if(a&&!a.target&&!a.hasAttribute('download')&&a.origin===location.origin&&!a.pathname.startsWith('/api/')){if(a.hash==='#main-content'||a.dataset.scrollTo||a.dataset.registerRole)return;event.preventDefault();go(tokenFor(a.href));}});
+document.addEventListener('click',event=>{const button=event.target.closest('[data-action]');if(button){event.preventDefault();const fn=handlers[button.dataset.action];if(fn){if(['refresh-status','sidebar-toggle','menu','modal-close','discard','settings','source-new','source-edit','source-verify','edit-focus'].includes(button.dataset.action)){try{const result=fn(button);if(result?.catch)result.catch(error=>toast(error.message));}catch(error){toast(error.message);}}else void perform(()=>fn(button),button);}return;}const a=event.target.closest('a[href]');if(a&&!a.target&&!a.hasAttribute('download')&&a.origin===location.origin&&!a.pathname.startsWith('/api/')){if(a.hash==='#main-content'||a.dataset.scrollTo||a.dataset.registerRole)return;event.preventDefault();go(tokenFor(a.href));}});
 function filterReport(select) {
   const report = select.closest('.review-report');
   for (const remark of report.querySelectorAll('[data-report-remark]')) {
@@ -695,23 +697,37 @@ try{
 }
 
 
+function analysisSyncNotice(id){
+ const sync=state.analysisSync?.[id];
+ return `<section aria-live="polite" data-analysis-sync><p>${sync?.at?'Статус успешно получен: '+esc(new Date(sync.at).toLocaleTimeString('ru-RU')):'Статус ещё не получен.'}</p>${sync?.error?'<p>Не удалось обновить статус. Связь с сервером недоступна или сервер не ответил. Продолжается ли анализ — пока неизвестно.</p>':''}${B('refresh-status','Обновить статус','compact')}</section>`;
+}
 let pollingAnalysis=false;
-setInterval(async()=>{
+async function updateAnalysisStatus(){
  const [page,id]=route();
  if(page!=='results'||document.hidden||pollingAnalysis||state.busy||state.dirty||$('#modal').open||!document.querySelector('[data-analysis-run]'))return;
  const x=locate(id);if(x?.r.status!=='running')return;
  const accountId=state.account?.id;
+ const stillCurrent=()=>state.account?.id===accountId&&currentToken()==='results/'+id&&!state.busy&&!state.dirty&&!$('#modal').open;
  pollingAnalysis=true;
  try{
   const next=await api('runs/'+encodeURIComponent(id)+'/status');
-  if(state.account?.id!==accountId||currentToken()!=='results/'+id||state.busy||state.dirty||$('#modal').open)return;
+  if(!stillCurrent())return;
   const current=locate(id);if(!current||current.r.status!=='running')return;
-  if(next.status===current.r.status&&JSON.stringify(next.stages)===JSON.stringify(current.r.stages)&&JSON.stringify(next.stageTimes)===JSON.stringify(current.r.stageTimes))return;
+  (state.analysisSync??={})[id]={at:Date.now(),error:false};
   Object.assign(current.r,next.run||next);
   renderAnalysis(document.getElementById('app'),resultsPage(id));
- }catch{ /* Keep the saved screen; the next visible analysis tick can retry. */ }
- finally{pollingAnalysis=false;}
-},30000);
+ }catch{
+  if(stillCurrent()){
+   const previous=state.analysisSync?.[id];
+   (state.analysisSync??={})[id]={at:previous?.at,error:true};
+   renderAnalysis(document.getElementById('app'),resultsPage(id));
+  }
+ }finally{pollingAnalysis=false;}
+}
+setInterval(updateAnalysisStatus,30000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void updateAnalysisStatus();});
+window.addEventListener('focus',()=>void updateAnalysisStatus());
+window.addEventListener('online',()=>void updateAnalysisStatus());
 
 function isAccessLink(){return /^#admin\/[A-Za-z0-9_-]{43}$/.test(location.hash)||location.hash==='#delete-personal-key';}
 async function applyAccessLink(){
