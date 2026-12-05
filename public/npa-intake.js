@@ -91,7 +91,10 @@ export const regions = `Республика Адыгея
 export function inferNpa(text) {
  const lines=text.split(/\r?\n/).map(line=>line.trim().replace(/^#\s+/, '')).filter(Boolean).slice(0,30);
  const kindIndex=lines.findIndex(line=>/^(постановление|распоряжение|приказ|решение|закон|указ)\s*$/iu.test(line.replace(/\s+/g,'')));
- const rawKind=kindIndex<0?'':lines[kindIndex].replace(/\s+/g,'').toLowerCase();
+ const firstLine=lines[0]||'';
+ // A compound law heading must lead the document, never a body citation.
+ const compoundLaw=/^закон\s+(?:санкт[‑–—-]петербурга|об?\s)/iu.test(firstLine);
+ const rawKind=compoundLaw?'закон':kindIndex<0?'':lines[kindIndex].replace(/\s+/g,'').toLowerCase();
  const titleStart=lines.findIndex(line=>/^(?:об? |о внесении |утверждение )/iu.test(line));
  const titleLines=[];
  if(titleStart>=0) for(const line of lines.slice(titleStart,titleStart+8)){
