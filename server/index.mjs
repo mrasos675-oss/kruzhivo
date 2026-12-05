@@ -130,7 +130,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
     const update = async (stage, status, patch = {}) => { if (r.mode === 'api' && status === 'running' && (key !== apiKey || !sameDestination(r.connection || connection, connection) || credentials && !(await credentials.valid()))) throw fail('Подключение отключено или заменено. Проверьте настройки API.', 401); return store.change(db => { const current = locate(db, runId).r; if (current.status !== 'running'||lease&&current.execution?.token!==lease) throw fail('Запуск остановлен.', 409); Object.assign(current, patch); current.stages[stage] = status; current.stageTimes ||= {}; current.stageTimes[stage] ||= {}; if (status === 'running') current.stageTimes[stage].startedAt ||= now(); else current.stageTimes[stage].finishedAt = now(); }); };
     try {
       if(permit&&credentials?.touch)await credentials.touch(permit);
-      const signal = hosted ? AbortSignal.any([controller.signal, AbortSignal.timeout(dispatchStep?210000:280000)]) : controller.signal;
+      const signal = hosted ? AbortSignal.any([controller.signal, AbortSignal.timeout(dispatchStep?250000:280000)]) : controller.signal;
       await pipeline(r, v.text, {
         singleStage:!!dispatchStep, key, model: selectedModel, connection: r.connection || connection, signal, fetcher,
         onAttempt: hosted ? (stage, attempt) => {
