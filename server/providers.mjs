@@ -106,21 +106,26 @@ async function responseJson(response) {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch (e) { if (e.status) throw e; throw fail('Провайдер вернул некорректный ответ. Проверьте адрес и формат API.', 502); }
 }
-async function streamedCompletion(response) {
+async function streamedCompletion(response, progress = () => {}) {
   const decoder = new TextDecoder();
   // The SSE envelope also carries metadata and reasoning fragments. Count
   // model text separately so the framing does not consume the result budget.
   const maxResultBytes = 2 * 1024 * 1024, maxStreamBytes = 32 * 1024 * 1024;
-  let streamBytes = 0, resultBytes = 0, buffer = '', content = '', finishReason, done = false;
+  let streamBytes = 0, resultBytes = 0, buffer = '', content = '', finishReason, done = false, responseId;
   const consume = frame => {
     const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
     if (!data) return;
     if (data === '[DONE]') { done = true; return; }
     const event = JSON.parse(data);
     if (event.error) throw fail('Polza прервал поток ответа.', 502);
-    const choice = event.choices?.[0];
+    if (event.id) {
+      if (responseId && responseId !== event.id) throw fail('Идентификатор ответа изменился внутри потока.', 502);
+      responseId = event.id;
+    }
+    const choice = event.choices?.find(choice => choice.index === 0 || choice.index === undefined);
     const delta = choice?.delta?.content;
-    if (typeof delta === 'string') {
+    if (typeof delta === 'string' && delta.length) {
+      progress();
       resultBytes += Buffer.byteLength(delta);
       if (resultBytes > maxResultBytes) throw fail('Текст ответа провайдера слишком большой.', 502);
       content += delta;
@@ -160,7 +165,35 @@ function networkCode(error, signal) {
   return [cause?.code, cause?.message, error?.code].find(code => networkCodes.has(code)) || 'NETWORK_ERROR';
 }
 
-export async function requestProvider(connection, key, system, payload, { fetcher, signal, onAttempt, stream = false } = {}) {
+// All attempts share one budget; first text and stalled text have separate clocks.
+export const polzaWait = Object.freeze({ firstTextMs: 165000, idleMs: 45000, totalMs: 240000 });
+export async function requestProvider(connection, key, system, payload, options = {}) {
+  if (connection.provider !== 'polza') return performRequest(connection, key, system, payload, options);
+  const limits = { ...polzaWait, ...options.waitLimits };
+  const controller = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+  let phaseTimer, totalTimer, listener;
+  const expire = message => controller.abort(fail(message + ' Завершённые этапы сохранены; можно продолжить проверку.', 504));
+  const arm = (ms, message) => { clearTimeout(phaseTimer); phaseTimer = setTimeout(() => expire(message), ms); };
+  arm(limits.firstTextMs, 'Не получен первый текст ответа ИИ вовремя.');
+  totalTimer = setTimeout(() => expire('Превышено общее время запроса ИИ.'), limits.totalMs);
+  try {
+    signal.throwIfAborted();
+    const aborted = new Promise((_, reject) => {
+      listener = () => reject(signal.reason);
+      signal.addEventListener('abort', listener, { once: true });
+    });
+    return await Promise.race([performRequest(connection, key, system, payload, {
+      ...options, signal,
+      progress: () => { if (!signal.aborted) arm(limits.idleMs, 'Поток ответа ИИ остановился.'); },
+    }), aborted]);
+  } finally {
+    clearTimeout(phaseTimer); clearTimeout(totalTimer);
+    signal.removeEventListener('abort', listener);
+  }
+}
+
+async function performRequest(connection, key, system, payload, { fetcher, signal, onAttempt, stream = false, progress } = {}) {
   const c = normalizeConnection(connection), request = providerRequest(c, key, system, payload, { stream });
   const options = { method: 'POST', redirect: 'manual', dispatcher, signal, headers: request.headers, body: JSON.stringify(request.body) };
   const send = async () => {
@@ -194,7 +227,7 @@ export async function requestProvider(connection, key, system, payload, { fetche
     throw fail(response.status >= 300 && response.status < 400 ? 'API вернул перенаправление. Укажите конечный адрес сервиса.' : errors[response.status] || 'API временно недоступен. Предыдущие результаты сохранены.', 502);
   }
   if (request.body.stream && response.headers.get('content-type')?.includes('text/event-stream')) {
-    try{return { ...await streamedCompletion(response), connection: c };}catch(error){signal?.throwIfAborted();throw error;}
+    try{return { ...await streamedCompletion(response, progress), connection: c };}catch(error){signal?.throwIfAborted();throw error;}
   }
   const data = await responseJson(response);
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw fail('Провайдер вернул некорректную структуру ответа.', 502);
