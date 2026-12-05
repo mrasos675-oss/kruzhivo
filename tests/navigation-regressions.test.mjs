@@ -44,7 +44,7 @@ test('Primary navigation includes legal base without extra sections; profiles re
   assert.ok(!page.includes('undefined'));assert.ok(!page.includes('Учебные документы'));
   const topbar=page.match(/<header class="topbar">([\s\S]*?)<\/header>/)[1];
   for(const text of ['header-search-form','События','Иван Иванов','Выйти','Для слабовидящих'])assert.ok(!topbar.includes(text));
-  assert.match(page,/<div class="sidebar-footer"><button data-action="logout">Выйти<\/button><\/div><\/aside>/);
+  assert.match(page,/<div class="sidebar-footer"><button data-action="logout"><svg[^>]*aria-hidden="true">[\s\S]*?<\/svg><span>Выйти<\/span><\/button><\/div><\/aside>/);
   const mobile=page.match(/<nav id="mobile-nav"[\s\S]*?<\/nav>/)[0];assert.match(mobile,/href="#sources"/);assert.ok(!mobile.includes('#profile'));
  }
  state.account.role='official';const checks=vm.runInContext("shell('', 'history')",context),sidebar=checks.match(/<aside class="sidebar"[^>]*>([\s\S]*?)<\/aside>/)[1];
