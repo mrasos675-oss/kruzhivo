@@ -26,7 +26,7 @@ const paintApp=html=>{
 };
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const state = { db:null, search:'', exampleSearch:'', upload:null, draft:null, dirty:false, menu:false, sidebarCollapsed:false, busy:false, error:'', exportFile:null, exportError:'', conflict:false, preserveHash:null };
+const state = { statusChecks:new Map(), db:null, search:'', exampleSearch:'', upload:null, draft:null, dirty:false, menu:false, sidebarCollapsed:false, busy:false, error:'', exportFile:null, exportError:'', conflict:false, preserveHash:null };
 const plural=(n,a,b,c)=>n%100>=11&&n%100<=14?c:n%10===1?a:n%10>=2&&n%10<=4?b:c;
 const factorCount=n=>`${n} ${plural(n,'возможный фактор','возможных фактора','возможных факторов')}`;
 const findingCount=n=>`${n} ${plural(n,'замечание','замечания','замечаний')}`;
@@ -89,6 +89,8 @@ async function refresh({sessionOnly=false,knownSession}={}) {
     api('bootstrap'),
     session.user.role === 'admin' ? { cases: [] } : api('expert-cases')
   ]);
+  state.statusChecks.clear();
+  for(const d of database.documents||[])for(const r of d.runs||[])if(r.status==='running')state.statusChecks.set(r.id,{lastSuccess:Date.now(),nextAt:Date.now()+30000,pending:false,failed:false});
   state.db = database;
   state.account = database.account || session.user;
   state.expertCases = expertCases.cases;
@@ -243,7 +245,7 @@ function resultsPage(id) {
  ${documentActionLog(d)}</div>`,'documents','Результаты проверки',{checksNavigation:false});
 }
 
-function runningPage(x) {const {r,d}=x;return shell(`${head('Проверяем документ',meta(x))}${stepper(3)}<p class="step-caption">Шаг 3 из 3 · Анализ текста</p><div class="stack">${notice('Проверка выполняется','Ход этой проверки обновляется каждые 30 секунд. Анализ продолжается на сервере.')}<div class="card run-progress" data-analysis-run="${r.id}">${[['analyst','Аналитик — 12 факторов'],['reviewer','Проверяющий — поиск возражений'],['editor','Редактор — проект правки']].map(([k,n])=>`<p>${r.stages[k]==='completed'?'✓':r.stages[k]==='running'?'●':'○'} ${n} · ${esc(labels[r.stages[k]]||'Выполняется')}</p>`).join('')}</div><div class="actions">${A('#documents','К документам')}${A(`#run-details/${r.id}`,'Состав и ход проверки')}${B('cancel','Остановить проверку','danger',`data-run="${r.id}"`)}</div></div>${modeCaption(r)}`,'documents','Проверяем документ');}
+function runningPage(x) {const {r,d}=x;return shell(`${head('Проверяем документ',meta(x))}${stepper(3)}<p class="step-caption">Шаг 3 из 3 · Анализ текста</p><div class="stack">${notice('Проверка выполняется','Анализ продолжается на сервере. Ниже показан последний полученный статус этапов.')}<div class="notice" data-analysis-connection>${analysisConnection(r.id)}</div><div class="card run-progress" data-analysis-run="${r.id}">${[['analyst','Аналитик — 12 факторов'],['reviewer','Проверяющий — поиск возражений'],['editor','Редактор — проект правки']].map(([k,n])=>`<p>${r.stages[k]==='completed'?'✓':r.stages[k]==='running'?'●':'○'} ${n} · ${esc(labels[r.stages[k]]||'Выполняется')}</p>`).join('')}</div><div class="actions">${A('#documents','К документам')}${A(`#run-details/${r.id}`,'Состав и ход проверки')}${B('cancel','Остановить проверку','danger',`data-run="${r.id}"`)}</div></div>${modeCaption(r)}`,'documents','Проверяем документ');}
 function errorPage(x) {return shell(`${head('Проверка не завершена',meta(x))}<div class="stack">${notice(labels[x.r.status],runErrorText(x.r),'error')}${x.r.findings.length?notice('Частичные результаты сохранены',`Завершённые этапы вернули ${x.r.findings.length} замечания. Завершённые этапы можно сохранить и продолжить проверку с прерванного этапа.`):''}<div class="actions">${x.d.runs.at(-1)?.id===x.r.id?B('resume-run','Продолжить проверку','primary',`data-run="${x.r.id}"`):''}${A(`#rerun/${x.d.id}/${x.v.id}`,'Начать заново')}${A('#documents','К документам')}${A(`#report/${x.r.id}`,'Отчёт')}${A(`#run-details/${x.r.id}`,'Состав и ход проверки')}</div></div>`,'documents','Проверка не завершена');}
 function findingReviewSummaryHtml(finding) {
  const lines=findingReviewSummary(finding);
@@ -695,23 +697,44 @@ try{
 }
 
 
+function analysisCheck(id){
+ let check=state.statusChecks.get(id);
+ if(!check){check={lastSuccess:null,nextAt:Date.now(),pending:false,failed:false};state.statusChecks.set(id,check);}
+ return check;
+}
+function analysisConnection(id){
+ const check=analysisCheck(id),stale=check.failed||(check.lastSuccess&&Date.now()-check.lastSuccess>45000);
+ const message=check.pending?'Получаем обновление статуса… Ожидаем ответ сервера.':check.failed?'Не удалось связаться с сервером. Последний статус устарел. Повторим запрос автоматически.':stale?'Последний статус устарел. Ожидаем обновление.':'Ожидаем следующее обновление статуса.';
+ return `<p role="status">${esc(message)}</p><p>Последнее успешное обновление: ${check.lastSuccess?esc(new Date(check.lastSuccess).toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow'}))+' (МСК)':'ещё не получено'}</p>${check.pending?'':`<p>До следующего обновления: ${Math.max(0,Math.ceil((check.nextAt-Date.now())/1000))} с</p>`}`;
+}
+function paintAnalysisConnection(id){
+ const node=document.querySelector('[data-analysis-connection]');
+ if(node)node.innerHTML=analysisConnection(id);
+}
 let pollingAnalysis=false;
 setInterval(async()=>{
  const [page,id]=route();
- if(page!=='results'||document.hidden||pollingAnalysis||state.busy||state.dirty||$('#modal').open||!document.querySelector('[data-analysis-run]'))return;
+ if(page!=='results'||document.hidden||state.busy||state.dirty||$('#modal').open||!document.querySelector('[data-analysis-run]'))return;
  const x=locate(id);if(x?.r.status!=='running')return;
+ paintAnalysisConnection(id);
+ const check=analysisCheck(id);
+ if(pollingAnalysis||Date.now()<check.nextAt)return;
  const accountId=state.account?.id;
- pollingAnalysis=true;
+ pollingAnalysis=true;check.pending=true;paintAnalysisConnection(id);
  try{
   const next=await api('runs/'+encodeURIComponent(id)+'/status');
   if(state.account?.id!==accountId||currentToken()!=='results/'+id||state.busy||state.dirty||$('#modal').open)return;
   const current=locate(id);if(!current||current.r.status!=='running')return;
+  check.lastSuccess=Date.now();check.failed=false;
   if(next.status===current.r.status&&JSON.stringify(next.stages)===JSON.stringify(current.r.stages)&&JSON.stringify(next.stageTimes)===JSON.stringify(current.r.stageTimes))return;
   Object.assign(current.r,next.run||next);
   renderAnalysis(document.getElementById('app'),resultsPage(id));
- }catch{ /* Keep the saved screen; the next visible analysis tick can retry. */ }
- finally{pollingAnalysis=false;}
-},30000);
+ }catch{check.failed=true;}
+ finally{
+  pollingAnalysis=false;check.pending=false;check.nextAt=Date.now()+30000;
+  if(state.account?.id===accountId&&currentToken()==='results/'+id)paintAnalysisConnection(id);
+ }
+},1000);
 
 function isAccessLink(){return /^#admin\/[A-Za-z0-9_-]{43}$/.test(location.hash)||location.hash==='#delete-personal-key';}
 async function applyAccessLink(){
