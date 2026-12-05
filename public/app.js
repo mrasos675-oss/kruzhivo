@@ -259,9 +259,13 @@ function runPage(id) {const x=target();if(!x?.f)return locate(id)?resultsPage(id
 function rejectPage() {const x=target();if(!x?.f)return missing();if(isArchived(x.d,x.r)||x.r.status!=='completed')return runPage(x.r.id);return shell(`${head('Отклонить замечание',`Пункт ${x.f.point} · ${titleOf(x.f)}`)}<form id="reject-form" class="stack">${notice('Решение останется в истории','Предложенная правка не применяется. Причина отклонения включается в отчёт.')}<div class="actions">${['Уточнено в другом пункте — укажите пункт: ','Есть правовое основание — укажите норму: ','Не является коррупциогенным фактором: ','Иное: '].map(reason=>B('reject-reason',esc(reason),'compact',`data-reason="${esc(reason)}"`)).join('')}</div>${field('reason','Причина отклонения *',state.rejectReason||'',{area:true,rows:4,required:true,max:10000})}<div class="actions"><button type="submit" class="btn primary">Сохранить отклонение</button>${B('reject-back','Назад')}</div></form>`,'documents','Отклонить замечание');}
 function actionHelp(text) {return `<span class="action-help" hidden>${esc(text)}</span>`;}
 function sourceDownload(d,v) {return A(`/api/documents/${d.id}/versions/${v.id}/${v.original?'original':'text'}`,v.original?'Скачать исходный DOCX':'Скачать сохранённый текст','', 'download')+actionHelp(v.original?'Исходный DOCX — загруженный оригинал выбранной версии '+v.number+'.':'Сохранённый текст выбранной версии '+v.number+'.');}
-function documentRunStatus(r){
+function documentRunState(r){
  const c=r&&(state.expertCases||[]).find(c=>c.runId===r.id);
  const [kind,icon,text]=!r?['draft','○','Не запущена']:r.status==='failed'?['failed','!','Ошибка проверки']:c?.status==='confirmed'?['completed','✓','Получено заключение']:c||r.expertCaseId?['queued','↗','Передано эксперту']:r.status==='completed'?(r.findings?.length?['pending','!','Есть замечания']:['completed','✓','Анализ ИИ завершён']):['running','○',labels[r.status]||r.status];
+ return {key:text,kind,icon,text};
+}
+function documentRunStatus(r){
+ const {kind,icon,text}=documentRunState(r);
  return `<span class="status ${esc(kind)}"><span aria-hidden="true">${icon}</span> ${esc(text)}</span>`;
 }
 function runErrorText(r){
@@ -305,17 +309,28 @@ function syncNpaFields(root) {
  show('municipality',municipality,level.value==='Муниципальный',confirmed);
  show('url',sourceUrl,!source.disabled && source.value==='official');
 }
+function selectedDocumentRun(d){
+ const selected=state.historySelection?.[d.id],version=d.versions.find(v=>v.id===selected?.versionId)||d.versions.at(-1);
+ return selected?d.runs.find(r=>r.id===selected.runId&&r.versionId===version.id):d.runs.filter(r=>r.versionId===version.id).at(-1);
+}
+function documentMatchesFilters(d,query,status){
+ return d.name.toLocaleLowerCase('ru-RU').includes(query)&&(!status||documentRunState(selectedDocumentRun(d)).key===status);
+}
 function historyPage(docId){
  const all=state.db.documents.filter(d=>docId?d.id===docId:!d.sample),query=docId?'':(state.search||'').trim().toLocaleLowerCase('ru-RU');
- const docs=all.filter(d=>d.name.toLocaleLowerCase('ru-RU').includes(query)).sort((a,b)=>new Date(b.runs.at(-1)?.createdAt||b.versions.at(-1)?.createdAt||b.createdAt)-new Date(a.runs.at(-1)?.createdAt||a.versions.at(-1)?.createdAt||a.createdAt));
+ const status=docId?'':state.documentStatus||'';
+ const statuses=[...new Set(all.map(d=>documentRunState(selectedDocumentRun(d)).key))].sort((a,b)=>a.localeCompare(b,'ru'));
+ if(status&&!statuses.includes(status))statuses.push(status);
+ const docs=all.filter(d=>documentMatchesFilters(d,query,status)).sort((a,b)=>new Date(b.runs.at(-1)?.createdAt||b.versions.at(-1)?.createdAt||b.createdAt)-new Date(a.runs.at(-1)?.createdAt||a.versions.at(-1)?.createdAt||a.createdAt));
  const timestamp=iso=>new Date(iso).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
  const captions={running:'Выполняется',queued:'В очереди',completed:'Завершена',failed:'Ошибка проверки',cancelled:'Остановлена'};
  const cards=docs.map(d=>{const selected=state.historySelection?.[d.id],latestVersion=d.versions.find(v=>v.id===selected?.versionId)||d.versions.at(-1),latestRun=selected?d.runs.find(r=>r.id===selected.runId&&r.versionId===latestVersion.id):d.runs.filter(r=>r.versionId===latestVersion.id).at(-1);
  return `<section class="card history-item"><div class="history-document-head"><div class="history-document-title"><p class="history-document-label">Название НПА</p><h2>${esc(d.name)}</h2><p class="muted">Версий: ${d.versions.length} · проверок: ${d.runs.length}</p></div>${documentRunStatus(latestRun)}</div>${npaCard(d)}<div class="history-action-panel"><p aria-live="polite">Выбрано: версия ${latestVersion.number}${latestRun?' · проверка №'+latestRun.number:' · без запуска'}</p>${latestRun?.status==='failed'?'<p class="history-run-error">'+esc(runErrorText(latestRun))+'</p>':''}<div class="actions">${latestRun?A('#results/'+latestRun.id,'Открыть результат','compact'):''}${latestRun&&['completed','failed','cancelled'].includes(latestRun.status)?reportDownloads(latestRun.id):''}${A((latestRun?'#rerun/':'#prepare/')+d.id+'/'+latestVersion.id,latestRun?'Повторить проверку':'Запустить проверку','compact')}${actionHelp('Новый анализ выбранной сохранённой версии. Чтобы проверить изменённый текст, добавьте новую версию.')}${B('version','Добавить новую версию','compact',`data-doc="${d.id}"`)}${actionHelp('Добавьте новую версию, если текст изменился, например после замечаний коллег. Предыдущая версия и результаты сохранятся.')}${sourceDownload(d,latestVersion)}</div></div><details class="history-document-details" ${docId?'open':''}><summary>Версии и проверки</summary><div class="history-versions">${[...d.versions].reverse().map(v=>{const runs=d.runs.filter(r=>r.versionId===v.id).slice().reverse();return `<section class="history-version"><div class="history-version-head"><h3>Версия ${v.number}</h3><time datetime="${esc(v.createdAt)}">${esc(timestamp(v.createdAt))} · МСК</time></div>${v.comment?'<p class="history-version-comment">'+esc(v.comment)+'</p>':''}${runs.length?'<ol class="history-runs">'+runs.map(r=>`<li class="history-run"><div class="history-run-info"><h4>Проверка №${r.number}</h4><p>${esc(timestamp(r.createdAt||v.createdAt))} · ${isArchived(d,r)?'Архив · только чтение': 'Текущая'}${r.mode==='demo'?' · Подготовленные ответы':''}</p></div><div class="history-run-state">${documentRunStatus(r)}<p>${r.status==='completed'?factorCount(r.findings?.length||0):''}</p></div><div class="history-run-actions">${B('history-select',latestRun?.id===r.id?'Выбрано':'Выбрать','compact',`data-doc="${d.id}" data-version="${v.id}" data-run="${r.id}" aria-pressed="${latestRun?.id===r.id}"`)}</div>${r.error?'<p class="history-run-error">'+esc(runErrorText(r))+'</p>':''}</li>`).join('')+'</ol>':'<p class="history-not-started">Эта версия ещё не проверялась.</p>'}<div class="history-version-actions">${B('history-select','Выбрать версию '+v.number,'compact',`data-doc="${d.id}" data-version="${v.id}" data-run="${runs[0]?.id||''}" aria-pressed="${latestVersion.id===v.id}"`)}</div></section>`;}).join('')}</div></details></section>`;
  }).join('');
- const search=!docId&&all.length?'<label class="checks-search"><span class="sr-only">Поиск по названию документа</span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input type="search" id="document-search" value="'+esc(state.search||'')+'" placeholder="Найти документ" autocomplete="off"></label>':'';
- const heading=docId?'Мои проверки':`Мои проверки (${query?docs.length+' из '+all.length:all.length})`;
- const empty='<div class="card checks-empty"><h2>'+(query?'Ничего не найдено':'Проверок пока нет')+'</h2><p>'+(query?'Попробуйте изменить поисковый запрос.':'Добавьте документ через раздел «Новая проверка».')+'</p></div>';
+ const searchInput=!docId&&all.length?'<label class="checks-search"><span class="sr-only">Поиск по названию документа</span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input type="search" id="document-search" value="'+esc(state.search||'')+'" placeholder="Найти документ" autocomplete="off"></label>':'';
+ const search=searchInput?`<div class="checks-filters">${searchInput}<label class="checks-status"><span class="sr-only">Статус проверки</span><select id="document-status" aria-label="Статус проверки"><option value="">Все статусы</option>${statuses.map(value=>`<option value="${esc(value)}" ${value===status?'selected':''}>${esc(value)}</option>`).join('')}</select></label>${query||status?'<button type="button" class="btn compact" id="document-filters-reset">Сбросить</button>':''}</div>`:'';
+ const heading=docId?'Мои проверки':`Мои проверки (${query||status?docs.length+' из '+all.length:all.length})`;
+ const empty='<div class="card checks-empty"><h2>'+(query||status?'Ничего не найдено':'Проверок пока нет')+'</h2><p>'+(query||status?'Измените поисковый запрос или статус либо сбросьте фильтры.':'Добавьте документ через раздел «Новая проверка».')+'</p></div>';
  return shell(`<section class="history-page"><div class="checks-page-header">${head(heading,docId?docs[0]?.name||'Документ не найден':'')}${search}</div><div class="history-list">${cards||empty}</div>${docId?'<div class="actions history-return">'+A('#documents','← К моим проверкам','workflow-cancel')+'</div>':''}</section>`,'documents','Мои проверки');
 }
 function reportDownloads(id) {
@@ -751,3 +766,6 @@ document.addEventListener('change',event=>{const fields=event.target.closest('[d
 document.addEventListener('change',event=>{const form=event.target.closest('#expert-catalog-form');if(!form||!['region','municipality'].includes(event.target.name))return;state.expertCatalog={query:form.elements.query.value,level:form.elements.level.value,region:form.elements.region?.value||'',municipality:event.target.name==='region'?'':form.elements.municipality?.value||''};render();});
 
 
+
+document.addEventListener('change',event=>{if(event.target.id==='document-status'){state.documentStatus=event.target.value;render();$('#document-status')?.focus();}});
+document.addEventListener('click',event=>{if(event.target.closest('#document-filters-reset')){state.search='';state.documentStatus='';render();$('#document-search')?.focus();}});
