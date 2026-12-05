@@ -9,7 +9,7 @@ import {installExpertEditor,readExpertDecisions} from '/expert-editor.js';
 import {currentToken,pathFor,tokenFor,navigate,upgradeLinks,canonicalize} from '/portal-router.js';
 import {accessButton,installAccessibility} from '/accessibility.js';
 import { relatedProvisions } from '/shared/provision-graph.mjs';
-import { ruStatus, moscowTime, methodReference, findingNumber, nextPendingIndex, findingLimitation, documentAssessmentLabel, findingReviewSummary } from '/shared/report-format.mjs';
+import { resultIndicators, ruStatus, moscowTime, methodReference, findingNumber, nextPendingIndex, findingLimitation, documentAssessmentLabel, findingReviewSummary } from '/shared/report-format.mjs';
 import { renderReport } from '/shared/report-view.mjs';
 import { parseDocumentStructure } from '/shared/document-structure.mjs';
 import { landingPage, registrationPage, infoPage } from '/landing.js';
@@ -189,10 +189,11 @@ function resultsPage(id) {
  if(['failed','cancelled'].includes(r.status))return errorPage(x);
 
  const total=r.findings.length, c=counts(r), reviewed=total-c.pending, archived=isArchived(d,r);
+ const indicators=resultIndicators(r);
  const filter=state.findingFilter?.runId===id?state.findingFilter.status:'all';
  const expertCase=(state.expertCases||[]).find(item=>item.runId===r.id);
  const expertStatus=({waiting:'Ожидает эксперта',reviewing:'На проверке у эксперта',confirmed:'Заключение готово'})[expertCase?.status]
-   || (r.expertCaseId?'Передано эксперту':'Анализ ИИ завершён');
+   || (r.expertCaseId?'Передано эксперту':'Не запрошено');
  const filters=[
    ['all','Все замечания',total],
    ['pending','Не рассмотрены',c.pending],
@@ -215,9 +216,13 @@ function resultsPage(id) {
    ${head(d.name,`Версия ${v.number} · запуск №${r.number}`)}${expertVersionNotice(d,r)}
    <section class="card check-results-overview" aria-label="Итоги проверки">
      <div class="check-results-summary">
-       <strong>${total?findingCount(total):'Замечания не предложены'}</strong>
+       <strong>Наблюдения по тексту: ${indicators.observations}</strong>
+       <span>Подтверждённые правовые основания: ${indicators.legalGrounds}</span>
+       <span>Готовые проекты правок: ${indicators.readyEdits}</span>
+       <small class="muted">Правовое основание учитывается при наличии точной цитаты из проверенного источника и положительной перепроверки ИИ. Проект правки — при сохранении смысла. Окончательное решение принимает специалист.</small>
        ${total?`<span class="muted">Рассмотрено ${reviewed} из ${total}</span>`:''}
-       <span class="status ${expertCase?.status==='confirmed'?'confirmed':'running'}">${expertStatus}</span>
+       <span class="status ${expertCase?.status==='confirmed'?'confirmed':'running'}">Экспертное заключение: ${expertStatus}</span>
+       ${(expertCase?.receivedConclusions||[]).map(conclusion=>`<span>Версия заключения ${esc(conclusion.number)} · подтверждено · ${esc(moscowTime(conclusion.confirmedAt))}</span>`).join('')}
        ${archived?'<span class="status">Архив · только чтение</span>':''}
        ${r.mode==='demo'?'<span class="status">Учебный режим</span>':''}
      </div>
