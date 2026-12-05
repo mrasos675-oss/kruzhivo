@@ -1,3 +1,4 @@
+import { sortDocumentsByActivity } from '/shared/freshness.mjs';
 import { inferNpa, regions } from '/npa-intake.js';
 import { renderApp, renderAnalysis } from '/app-render.js';
 import { installActionHelp } from '/action-help.js';
@@ -307,7 +308,7 @@ function syncNpaFields(root) {
 }
 function historyPage(docId){
  const all=state.db.documents.filter(d=>docId?d.id===docId:!d.sample),query=docId?'':(state.search||'').trim().toLocaleLowerCase('ru-RU');
- const docs=all.filter(d=>d.name.toLocaleLowerCase('ru-RU').includes(query)).sort((a,b)=>new Date(b.runs.at(-1)?.createdAt||b.versions.at(-1)?.createdAt||b.createdAt)-new Date(a.runs.at(-1)?.createdAt||a.versions.at(-1)?.createdAt||a.createdAt));
+ const docs=sortDocumentsByActivity(all.filter(d=>d.name.toLocaleLowerCase('ru-RU').includes(query)),state.expertCases||[]);
  const timestamp=iso=>new Date(iso).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
  const captions={running:'Выполняется',queued:'В очереди',completed:'Завершена',failed:'Ошибка проверки',cancelled:'Остановлена'};
  const cards=docs.map(d=>{const selected=state.historySelection?.[d.id],latestVersion=d.versions.find(v=>v.id===selected?.versionId)||d.versions.at(-1),latestRun=selected?d.runs.find(r=>r.id===selected.runId&&r.versionId===latestVersion.id):d.runs.filter(r=>r.versionId===latestVersion.id).at(-1);

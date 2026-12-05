@@ -1,3 +1,4 @@
+import { caseActivity } from '../shared/freshness.mjs';
 export { expertShowcase } from './expert-showcase.js';
 import {expertReviewPanel,conclusionTools} from './expert-editor.js';
 import { moscowTime, ruStatus } from '../shared/report-format.mjs';
@@ -8,7 +9,7 @@ const link=(url,label,primary=false)=>`<a class="btn ${primary?'primary':''}" hr
 const labels={waiting:'Ожидает эксперта',reviewing:'На рассмотрении экспертом',confirmed:'Подтверждено экспертом'};
 export function overview(db,cases,options={}){return officialDashboard(db,cases,options);}
 export function expertList(cases,filter="all"){
- const all=[...cases].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)),visible=filter==="all"?all:all.filter(c=>c.status===filter);
+ const all=[...cases].sort((a,b)=>caseActivity(b)-caseActivity(a)),visible=filter==="all"?all:all.filter(c=>c.status===filter);
  const statuses={waiting:'Ожидает эксперта',reviewing:'На рассмотрении экспертом',confirmed:'Заключение отправлено'};
  const tabs='<nav class="actions queue-tabs" aria-label="Статус экспертных дел">'+[["all","Все"],["waiting","Ожидают"],["reviewing","В работе"],["confirmed","Готовы"]].map(([id,title])=>'<button type="button" class="btn compact '+(filter===id?'primary':'')+'" data-action="queue-filter" data-filter="'+id+'" aria-pressed="'+(filter===id)+'">'+title+' <span class="expert-filter-count">'+(id==='all'?all.length:all.filter(c=>c.status===id).length)+'</span></button>').join('')+'</nav>';
  const rows=visible.map(c=>{const name=c.expertName&& !/^тестов(?:ый|ая) эксперт$/i.test(c.expertName.trim())?c.expertName:c.expertName?'Эксперт назначен':'Эксперт не назначен',date=c.createdAt?new Date(c.createdAt).toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'}):'';
