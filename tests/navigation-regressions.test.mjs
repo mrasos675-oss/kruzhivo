@@ -1,6 +1,6 @@
 import {expertList} from '../public/cabinets.js';
 import { sortDocumentsByActivity } from '../shared/freshness.mjs';
-import { originalSupport, transferTitle, documentConnection, pdfReading } from '../public/document-transfer.js';
+import { originalSupport, transferTitle, pdfReading } from '../public/document-transfer.js';
 import { regions } from '../public/npa-intake.js';
 import vm from 'node:vm';
 import {expertShowcase} from '../public/expert-showcase.js';
@@ -30,7 +30,7 @@ test('Findings awaiting action are yellow while successful analysis and confirme
  context.r.findings=[{}];context.state.expertCases=[{runId:'r',status:'confirmed'}];assert.match(vm.runInContext('documentRunStatus(r)',context),/class="status completed"/);
 });
 test('New-check form and text entry select New check rather than My checks',()=>{
- const context={originalSupport,transferTitle,documentConnection,pdfReading,documentKinds,state:{upload:null,db:{documents:[],config:{configured:true}}},head:()=>'',stepper:()=>'',notice:()=>'',field:()=>'',esc:String,B:()=>'',A:()=>'',shell:(html,active)=>({html,active})};
+ const context={originalSupport,transferTitle,pdfReading,documentKinds,state:{upload:null,db:{documents:[],config:{configured:true}}},head:()=>'',stepper:()=>'',notice:()=>'',field:()=>'',esc:String,B:()=>'',A:()=>'',shell:(html,active)=>({html,active})};
  context.regions=regions;vm.createContext(context);vm.runInContext(extract('function npaFields','function npaCard')+extract('function transferFields','function preparePage'),context);
  for(const paste of [false,true]){context.paste=paste;const page=vm.runInContext('uploadPage(paste)',context);assert.equal(page.active,'upload');assert.match(page.html,/id="upload-form"/);for(const removed of ['load-sample','эталонный','API','подготовленный сценарий'])assert.ok(!page.html.includes(removed));assert.match(page.html,/upload-panel/);assert.match(page.html,/Продолжить/);}
 });
@@ -62,7 +62,7 @@ test('History cards remain in document flow rather than using the sticky decisio
 
 test('Own-document submission stays API-only and an unavailable connection never falls back to prepared answers',()=>{
  const d={id:'own',name:'Собственный документ',sample:false,versions:[{id:'v1',number:1,text:'Шапка документа\n1. Текст документа.\nПриложение'}],runs:[]};
- const context={runSourcesContent:()=>'',documentConnection,transferTitle,state:{db:{documents:[d],config:{configured:false},profile:{}},runChoices:{docId:'another',versionId:'another',mode:'demo'}},head:()=>'',stepper:()=>'',parseDocumentStructure:()=>[{number:'1',text:'Текст документа.'}],esc:String,A:()=>'',B:()=>'',shell:(html)=>html};
+ const context={runSourcesContent:()=>'',transferTitle,state:{db:{documents:[d],config:{configured:false},profile:{}},runChoices:{docId:'another',versionId:'another',mode:'demo'}},head:()=>'',stepper:()=>'',parseDocumentStructure:()=>[{number:'1',text:'Текст документа.'}],esc:String,A:()=>'',B:()=>'',shell:(html)=>html};
  vm.createContext(context);vm.runInContext(extract('function preparePage','function relatedBlock')+extract('function runConfirmation','function modeCaption'),context);
  const prepare=vm.runInContext("preparePage('own','v1')",context);assert.match(prepare,/Шапка документа\s+1\. Текст документа\.\s+Приложение/);assert.match(prepare,/name="mode" value="api"/);assert.ok(!prepare.includes('value="demo"'));assert.ok(!prepare.includes('Учебный'));assert.match(prepare,/type="submit" class="btn primary" disabled/);
  let confirmation=vm.runInContext("runConfirmation('own','v1')",context);assert.match(confirmation,/name="mode" value="api"/);assert.match(confirmation,/проверка №1/);assert.match(confirmation,/type="submit" class="btn primary" disabled/);

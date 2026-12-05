@@ -1,4 +1,4 @@
-import { originalSupport, documentConnection, pdfReading } from '../public/document-transfer.js';
+import { originalSupport, pdfReading } from '../public/document-transfer.js';
 import { documentLengthError } from '../shared/document-limits.mjs';
 import { sourceSetKey } from '../shared/run-sources.mjs';
 import { createUploadParts } from './upload-parts.mjs';
@@ -293,7 +293,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         const d = { id: id(), ...(metadata && { npaMetadata: metadata }), kind: b.kind || null, level: b.level || null, territory: territory || null, name: string(b.name, 500, 'Название'), sample: b.text===SAMPLE_TEXT||b.text===CLEAN_TEXT||b.text?.includes('УЧЕБНЫЙ ПРИМЕР. Не является действующим нормативным правовым актом.')===true, createdAt: now(), versions: [v], runs: [] };
         if (b.transferMode !== undefined && !['original','text'].includes(b.transferMode)) throw fail('Выберите способ передачи документа.',400);
         if (b.transferMode === 'original' && !b.uploadId) throw fail('Для передачи оригинала загрузите файл.',400);
-        if (b.transferMode === 'original') { const entry = await originals.prepared(b.uploadId); const support = originalSupport(documentConnection(connection,entry.fileName), entry.fileName); if (!support.supported) throw fail(support.message,400); }
+        if (b.transferMode === 'original') { const entry = await originals.prepared(b.uploadId); const support = originalSupport(connection, entry.fileName); if (!support.supported) throw fail(support.message,400); }
         v.transferMode = b.transferMode || 'text';
         await originals.attach(b.uploadId, v);
         try { await store.change(db => { db.documents.unshift(d); }); } catch (error) { await originals.discard(v); throw error; }
@@ -313,7 +313,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         v.comment = optional(b.comment, 2000);
         if (b.transferMode !== undefined && !['original','text'].includes(b.transferMode)) throw fail('Выберите способ передачи документа.',400);
         if (b.transferMode === 'original' && !b.uploadId) throw fail('Для передачи оригинала загрузите файл.',400);
-        if (b.transferMode === 'original') { const entry = await originals.prepared(b.uploadId); const support = originalSupport(documentConnection(connection,entry.fileName), entry.fileName); if (!support.supported) throw fail(support.message,400); }
+        if (b.transferMode === 'original') { const entry = await originals.prepared(b.uploadId); const support = originalSupport(connection, entry.fileName); if (!support.supported) throw fail(support.message,400); }
         v.transferMode = b.transferMode || 'text';
         await originals.attach(b.uploadId, v);
         try { await store.change(db => { const d = findDoc(db, m[1]); v.number = d.versions.length + 1; d.versions.push(v); }); } catch (error) { await originals.discard(v); throw error; }
@@ -354,9 +354,8 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         let r;try{r = await store.change(db => { const d = findDoc(db, m[1]); if (d.runs.some(x => x.status === 'running')) throw fail('Для этого документа уже выполняется проверка.', 409); const v = d.versions.find(x => x.id === b.versionId); if (!v) throw fail('Версия не найдена.', 404); const transferMode = b.transferMode || v.transferMode || 'text';
         if (!['original','text'].includes(transferMode)) throw fail('Выберите способ передачи документа.',400);
         if (v.original?.pdfPages?.some(page=>page.start===page.end) && transferMode!=='original') throw fail(pdfReading(v.original.pdfPages),400);
-        if (transferMode === 'original') { const selected=documentConnection(connection,v.original?.fileName);
-          if(selected.model!==connection.model && b.documentModel!==selected.model)throw fail('Подтвердите модель для передачи PDF: '+selected.model,400);
-          runConnection.model=selected.model;
+        if (transferMode === 'original') {
+          if (b.documentModel && b.documentModel!==connection.model) throw fail('Подключённая модель изменилась. Проверьте её перед отправкой документа.',409);
           if (b.mode !== 'api' || !v.original) throw fail('Оригинал доступен только для проверки загруженного файла моделью.',400); const support = originalSupport(runConnection,v.original.fileName); if (!support.supported) throw fail(support.message,400); }
         if (b.mode === 'demo') demoAnalysisCheck(v.text); const r = newRun(d, v, b.mode, sourceSnapshot, db.examples, runConnection.model); r.documentTransfer={mode:transferMode,...(transferMode==='original'?{fileName:v.original.fileName,sha256:v.original.sha256,...(v.original.pdfPages && {pageCount:v.original.pdfPages.length})}: {})}; if(transferMode==='original')r.limitations.push('Оригинал передаётся модели вместе с извлечённым текстом для сверки цитат. Цитаты, не найденные в извлечённом тексте, требуют ручной сверки.'); r.authorSnapshot=db.profile?Object.fromEntries(['fullName','organization','department','position'].map(k=>[k,db.profile[k]||''])):null; if (b.mode === 'api') { r.connection = runConnection; r.aiPolicy = policySnapshot(runConnection); r.aiPolicy.snapshotOrigin = 'captured_at_creation'; } d.runs.push(r); return r; });}catch(error){if(permit)await credentials.release(permit);throw error;}
         if(dispatchStep)await store.change(db=>{const current=locate(db,r.id).r;current.orchestration='staged-v1';current.permit=permit;current.execution={token:null,expiresAt:Date.now()+90000};});
@@ -382,7 +381,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
           return json(res,202,{id:runId});
         }
         const previous=locate(await store.read(),runId).r;
-        if(previous.mode==='api'&&(!apiKey||!sameDestination(previous.connection||connection,connection)))throw fail('Для продолжения нужно прежнее API-подключение и модель.',409);
+        if(previous.mode==='api'&&(!apiKey||!sameDestination(previous.connection||connection,connection)||(previous.connection?.model||previous.model)!==connection.model))throw fail('Для продолжения нужно прежнее API-подключение и модель.',409);
         const permit=previous.mode==='api'&&credentials?.reserve?await credentials.reserve():null;
         let resumed;
         try{resumed=await store.change(db=>{const {d,r,v}=locate(db,runId);if(d.runs.some(x=>x.status==='running'))throw fail('Для документа уже идёт проверка.',409);const next=resumeRun(d,r,v);if(dispatchStep){next.orchestration='staged-v1';next.permit=permit;next.execution={token:null,expiresAt:Date.now()+90000};}d.runs.push(next);return next;});}catch(error){if(permit)await credentials.release(permit);throw error;}

@@ -1,7 +1,7 @@
 import { sourceSetKey } from '/shared/run-sources.mjs';
 import { runSourcesContent } from '/run-sources.js';
 import { sortDocumentsByActivity } from '/shared/freshness.mjs';
-import { originalSupport, transferTitle, documentConnection, pdfReading } from '/document-transfer.js';
+import { originalSupport, transferTitle, pdfReading } from '/document-transfer.js';
 import { documentLengthError } from '/shared/document-limits.mjs';
 import { inferNpa, regions } from '/npa-intake.js';
 import { renderApp, renderAnalysis } from '/app-render.js';
@@ -137,7 +137,7 @@ function runConfirmation(docId,versionId){
  const d=state.db.documents.find(d=>d.id===docId),v=d?.versions.find(v=>v.id===versionId);if(!v)return missing();
  const n=d.runs.filter(r=>r.versionId===v.id).length+1;
  const transferMode=state.runChoices?.docId===d.id&&state.runChoices?.versionId===v.id?state.runChoices.transferMode:v.transferMode||'text';
- const documentModel=transferMode==='original'?documentConnection(state.db.config.connection,v.fileName).model:'';
+ const documentModel=transferMode==='original'?state.db.config.connection?.model||'':'';
  const choice=state.runChoices,mode=choice?.docId===d.id&&choice.versionId===v.id?choice.mode:'api',unavailable=mode==='api'&&!state.db.config.configured;
  return shell(`<div class="upload-workflow">${head('Отправка на проверку')}${stepper(3)}<form id="send-run-form" class="card upload-panel" data-doc="${d.id}" data-version="${v.id}"><div class="document-summary"><h2>${esc(d.name)}</h2><p>Выбрана версия ${v.number} · проверка №${n}</p><p class="muted">${esc(v.original?(v.original.extension||'docx').toUpperCase():'Текст')} · версия ${v.number}</p></div><p>Способ передачи: ${esc(transferTitle(transferMode))}</p>${documentModel?'<p>Модель для оригинала: '+esc(documentModel)+'</p>':''}<input type="hidden" name="documentModel" value="${esc(documentModel)}"><input type="hidden" name="transferMode" value="${esc(transferMode)}"><input type="hidden" name="mode" value="${esc(mode)}">${mode==='demo'?'<p class="workflow-unavailable">Учебный документ: будут показаны подготовленные ответы без вызова модели.</p>':'<p class="submission-caption">Документ и проверенные источники будут переданы модели для анализа. '+(state.pilotMode?'После анализа документ и результаты автоматически поступят в общую очередь экспертов.':'После анализа вы сможете рассмотреть замечания и направить документ эксперту.')+'</p>'}${transferMode!=='original'&&v.text.length>32_000?'<p class="muted">Большой документ проверяется по частям. Время зависит от модели и объёма источников. Прогресс сохраняется; проверку можно остановить.</p>':''}${runSourcesContent(state.db.sources,mode)}<label class="radio submission-consent"><input name="permission" type="checkbox" required>${state.pilotMode?'Подтверждаю право передать документ на анализ ИИ и в общую очередь экспертов':'Подтверждаю право передать документ на проверку'}</label>${unavailable?'<p class="workflow-unavailable" role="status">Проверка временно недоступна. Администратору нужно подключить модель.</p>':''}<div class="workflow-footer">${A('#prepare/'+d.id+'/'+v.id,'← Назад','workflow-cancel')}<button type="submit" class="btn primary" ${unavailable?'disabled':''}>Начать проверку</button></div></form></div>`,'upload','Отправка документа');
 }
@@ -147,11 +147,11 @@ function missing() {return shell(head('Экран не найден')+A('#docume
 function dashboard(){return historyPage();}
 
 function transferFields(fileName, selected = '', pages) {
- const connection=documentConnection(state.db.config.connection,fileName);
+ const connection=state.db.config.connection || {};
  const support=originalSupport(connection,fileName);
  const incomplete=pages?.some(page=>page.start===page.end);
- const modelNotice=support.supported?' Модель для оригинала: '+connection.model+'.':'';
- return `<fieldset class="stack"><legend>Способ передачи модели</legend><label class="radio"><input type="radio" name="transferMode" value="original" required ${selected==='original'&&support.supported?'checked':''} ${!support.supported?'disabled':''}>Передать оригинал</label><p class="muted" role="status">${esc(support.message+modelNotice)}</p><label class="radio"><input type="radio" name="transferMode" value="text" required ${incomplete?'disabled':''} ${selected==='text'?'checked':''}>Извлечь текст перед проверкой</label><p class="muted">${esc(pdfReading(pages)||'При выборе оригинала модель получает исходный файл. Извлечённый текст используется для сверки цитат.')}</p></fieldset>`;
+ const modelNotice=connection.model?' Подключённая модель: '+connection.model+'.':'';
+ return `<fieldset class="stack"><legend>Способ передачи модели</legend><label class="radio"><input type="radio" name="transferMode" value="original" required ${selected==='original'&&support.supported?'checked':''} ${!support.supported?'disabled':''}>Передать оригинал</label><p class="muted" role="status">${esc(incomplete&&!support.supported?'Подключённая модель '+(connection.model||'')+' не заявляет приём PDF. Отправка скана и платный запрос недоступны. Для текстового режима загрузите версию с распознанным текстом.':support.message+modelNotice)}</p><label class="radio"><input type="radio" name="transferMode" value="text" required ${incomplete?'disabled':''} ${selected==='text'?'checked':''}>Извлечь текст перед проверкой</label><p class="muted">${esc(pdfReading(pages)||'При выборе оригинала модель получает исходный файл. Извлечённый текст используется для сверки цитат.')}</p></fieldset>`;
 }
 function uploadPage(paste=false,docId='') {
  const u=state.upload||{name:'',text:'',fileName:'',uploadId:null},d=state.db.documents.find(d=>d.id===docId),v=d?.versions.at(-1);

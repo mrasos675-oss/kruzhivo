@@ -4,7 +4,7 @@ import { prepareDocument } from '../server/document-upload.mjs';
 import { validateAnalysis } from '../server/engine.mjs';
 import { CATALOG } from '../server/catalog.mjs';
 import { pdf } from './helpers/upload-fixtures.mjs';
-import { originalSupport, documentConnection, pdfReading } from '../public/document-transfer.js';
+import { originalSupport, pdfReading } from '../public/document-transfer.js';
 import { providerRequest, normalizeConnection } from '../server/providers.mjs';
 
 test('Text, scan and mixed PDF retain original physical page numbering',async()=>{
@@ -29,9 +29,9 @@ test('Scan quotes point to an existing page and incomplete reading cannot comple
 });
 test('Polza scan request includes exact PDF bytes with native parsing and an explicit file-capable model',()=>{
   const connected = normalizeConnection({provider:'polza',model:'deepseek/deepseek-v4.1-flash-1017'});
-  const selected=documentConnection(connected,'scan.pdf');
+  const selected=normalizeConnection({provider:'polza',model:'google/gemini-2.5-flash-lite'});
   assert.equal(originalSupport(connected,'scan.pdf').supported,false);
-  assert.equal(selected.model,'google/gemini-2.5-flash-lite');
+  assert.throws(()=>providerRequest(connected,'test','system',{}, {original:{fileName:'scan.pdf',mediaType:'application/pdf',base64:'AA=='}}),/не подтверждена/);
   const bytes=pdf(['','']);
   const {body}=providerRequest(selected,'test','system',{}, {original:{fileName:'scan.pdf',mediaType:'application/pdf',base64:bytes.toString('base64')}});
   assert.deepEqual(body.plugins,[{id:'file-parser',pdf:{engine:'native'}}]);
