@@ -39,8 +39,8 @@ export function expertDashboard(cases,options={}){
 
 
 export function recentActions(db){
- const events=[];
- const add=(at,label,d,href)=>{const time=Date.parse(at);if(Number.isFinite(time))events.push({at,time,label,name:d.name,href});};
+ const events=[],seen=new Set();
+ const add=(at,label,d,href,identity=[d.id,href,label,at])=>{const time=Date.parse(at),key=JSON.stringify(identity);if(Number.isFinite(time)&&!seen.has(key)){seen.add(key);events.push({at,time,label,name:d.name,href});}};
  for(const d of db.documents||[]){
   if(d.sample)continue;
   const history='#history/'+encodeURIComponent(d.id);
@@ -50,7 +50,11 @@ export function recentActions(db){
    const target='#results/'+encodeURIComponent(r.id);
    add(r.createdAt,'Проверка запущена',d,target);
    if(r.finishedAt)add(r.finishedAt,({completed:'Проверка завершена',failed:'Ошибка проверки',cancelled:'Проверка остановлена'})[r.status]||'Проверка обновлена',d,target);
-   for(const f of r.findings||[])if(f.decision?.savedAt)add(f.decision.savedAt,'Сохранено решение специалиста',d,target);
+   for(const f of r.findings||[])if(f.decision?.savedAt){
+    const index=r.findings.findIndex(item=>item.id===f.id);
+    const label='Сохранено решение специалиста · замечание № '+(index+1)+(f.point?' · п. '+f.point:'');
+    add(f.decision.savedAt,label,d,'#run/'+encodeURIComponent(r.id)+'/'+index,[d.id,r.id,f.id,f.decision.revision,f.decision.savedAt]);
+   }
   }
  }
  events.sort((a,b)=>b.time-a.time||a.href.localeCompare(b.href)||a.label.localeCompare(b.label));
