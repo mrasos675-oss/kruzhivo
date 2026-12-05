@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createApp } from '../server/index.mjs';
 import { zipFiles } from '../server/files.mjs';
 import { extractDocument, documentTypes } from '../server/document-upload.mjs';
@@ -65,4 +65,29 @@ test('GitHub upload parts survive cold requests, reject missing/corrupt parts an
  const bad=await cold().parts.start({fileName:'Test.rtf',size:bytes.length,sha256:'0'.repeat(64)});
  await cold().parts.part(bad.id,0,bytes.toString('base64'));
  await assert.rejects(cold().parts.finish(bad.id),/целостности/);
+});
+
+test('large originals retain their bytes across cold GitHub requests with bounded writes', async () => {
+  const api = fakeGithub(), master = 'parts-test'.repeat(6);
+  const connect = () => createGithubStorage({token:'test',master,request:api.request,writeIntervalMs:0});
+  const originals = () => createCloudStore('large-original',master,connect()).originals;
+  const bytes = zipFiles({'word/document.xml':'<w:p>Постановление</w:p>', 'padding.bin':randomBytes(3*1024*1024)});
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const start = await originals().parts.start({fileName:'large.docx',size:bytes.length,sha256});
+  for (let offset=0,i=0;offset<bytes.length;offset+=start.partBytes,i++) {
+    await originals().parts.part(start.id,i,bytes.subarray(offset,offset+start.partBytes).toString('base64'));
+  }
+  const prepared = await originals().parts.finish(start.id);
+  assert.equal((await originals().parts.finish(start.id)).uploadId,prepared.uploadId);
+  const pending = await originals().prepared(prepared.uploadId);
+  assert.equal(pending.base64,undefined);
+  const version = {text:pending.text};
+  await originals().attach(prepared.uploadId,version);
+  assert.deepEqual(await originals().read(version),bytes);
+  assert.deepEqual(await connect().list('workspaces/large-original/upload-parts/'),[]);
+  await assert.rejects(originals().prepared(prepared.uploadId),/устарел/);
+  const writes = api.calls.filter(c => c.method==='POST' && c.path==='/git/blobs');
+  assert(writes.every(c => Buffer.from(c.data.content,'base64').length <= 1024*1024));
+  await originals().discard(version);
+  assert.equal(await connect().get('workspaces/large-original/originals/'+version.original.fileId+'.docx'),null);
 });

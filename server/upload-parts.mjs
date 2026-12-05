@@ -5,6 +5,19 @@ import { documentFormat, decodeUpload } from './document-upload.mjs';
 // A part is transport framing, not a document size limit. All storage is supplied
 // by the current workspace (GitHub in production); no alternate remote store.
 export const PART_BYTES = 512 * 1024;
+export async function collectUploadParts(get, prefix, manifest) {
+  const parts = [];
+  for (let offset = 0; offset < manifest.count; offset += 4) {
+    const count = Math.min(4, manifest.count - offset);
+    const group = await Promise.all(Array.from({length:count}, (_, index) => get(prefix + (offset + index))));
+    if (group.some(bytes => !bytes)) throw fail('Файл загружен не полностью. Выберите его ещё раз.',409);
+    parts.push(...group);
+  }
+  const bytes = Buffer.concat(parts);
+  if (bytes.length !== manifest.size || createHash('sha256').update(bytes).digest('hex') !== manifest.sha256)
+    throw fail('Загруженный файл не прошёл проверку целостности.',409);
+  return bytes;
+}
 export function createUploadParts({put, get, del}, originals) {
   const key = id => {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw fail('Некорректная загрузка.', 400);
@@ -31,17 +44,16 @@ export function createUploadParts({put, get, del}, originals) {
       await put(key(id) + index, bytes); return {ok:true};
     },
     async finish(id) {
-      const m = await manifest(id), parts = [];
-      for (let i=0;i<m.count;i++) {
-        const bytes = await get(key(id) + i);
-        if (!bytes) throw fail('Файл загружен не полностью. Выберите его ещё раз.',409);
-        parts.push(bytes);
+      const m = await manifest(id);
+      const bytes = await collectUploadParts(get, key(id), m);
+      let prepared;
+      if (m.count > 1 && originals.prepareParts) {
+        prepared = await originals.prepareParts(id, m, bytes);
+      } else {
+        prepared = await originals.prepare(m.fileName, bytes.toString('base64'));
+        for (let i=0;i<m.count;i++) await del(key(id) + i);
+        await del(key(id) + 'manifest');
       }
-      const bytes = Buffer.concat(parts);
-      if (bytes.length !== m.size || createHash('sha256').update(bytes).digest('hex') !== m.sha256) throw fail('Загруженный файл не прошёл проверку целостности.',409);
-      const prepared = await originals.prepare(m.fileName, bytes.toString('base64'));
-      for (let i=0;i<m.count;i++) await del(key(id) + i);
-      await del(key(id) + 'manifest');
       const {text, ...metadata} = prepared;
       return {...metadata, textLength:text.length};
     },

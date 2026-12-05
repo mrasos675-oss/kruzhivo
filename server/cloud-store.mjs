@@ -1,4 +1,4 @@
-import { createUploadParts } from './upload-parts.mjs';
+import { createUploadParts, collectUploadParts } from './upload-parts.mjs';
 import { documentFormat, documentTypes, decodeUpload, prepareDocument, originalPath } from './document-upload.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { seed } from './store.mjs';
@@ -43,6 +43,10 @@ export function createCloudStore(workspace, master, storage, { initialDb = seed,
       throw fail('Данные изменяются в другой вкладке. Повторите действие.', 409);
     });
     queue = operation.catch(() => {}); return operation;
+  }
+  async function getUploadPart(key) {
+    const item = await storage.get(prefix + key, readOptions);
+    return item?.statusCode === 200 ? Buffer.from(await new Response(item.stream).arrayBuffer()) : null;
   }
   const result = {
     async ensure() {
@@ -95,6 +99,13 @@ export function createCloudStore(workspace, master, storage, { initialDb = seed,
         await storage.put(prefix + `pending/${uploadId}.json`, JSON.stringify({ fileName, extension, base64, ...prepared, at: Date.now() }), { ...writeOptions, ttlDays: 1, allowOverwrite: false });
         return { ...prepared, fileName, uploadId, size: bytes.length };
       },
+      async prepareParts(uploadId, manifest, bytes) {
+        const {fileName, size, count, sha256} = manifest;
+        const prepared = await prepareDocument(bytes, fileName);
+        const entry = {fileName, extension:documentFormat(fileName), ...prepared, size, count, sha256, at:Date.now()};
+        await storage.put(prefix + `pending/${uploadId}.json`, JSON.stringify(entry), { ...writeOptions, ttlDays:1, allowOverwrite:true });
+        return {...prepared, fileName, uploadId, size};
+      },
       async prepared(uploadId) {
         if (!/^[a-f0-9-]{36}$/.test(uploadId)) throw fail('Некорректный файл.', 400);
         const result = await storage.get(prefix + `pending/${uploadId}.json`, readOptions);
@@ -105,16 +116,25 @@ export function createCloudStore(workspace, master, storage, { initialDb = seed,
       },
       async attach(uploadId, version) {
         if (!uploadId) return;
-        if (!/^[a-f0-9-]{36}$/.test(uploadId)) throw fail('Некорректный файл.', 400);
-        const pendingPath = prefix + `pending/${uploadId}.json`, result = await storage.get(pendingPath, readOptions);
-        if (!result || result.statusCode !== 200) throw fail('Подготовленный файл устарел. Загрузите его ещё раз.', 409);
-        const entry = JSON.parse(await new Response(result.stream).text());
-        if (Date.now() - entry.at > 1800000) throw fail('Подготовленный файл устарел. Загрузите его ещё раз.', 409);
+        const entry = await this.prepared(uploadId);
         if (entry.text !== version.text) throw fail('Текст отличается от документа. Загрузите файл ещё раз.', 400);
-        const bytes = Buffer.from(entry.base64, 'base64'), fileId = randomUUID();
-        await storage.put(prefix + `originals/${fileId}.${entry.extension || 'docx'}`, bytes, { ...writeOptions, contentType: documentTypes[entry.extension || 'docx'], allowOverwrite: false });
+        const incoming = 'upload-parts/' + uploadId + '/';
+        const bytes = entry.count ? await collectUploadParts(getUploadPart, incoming, entry) : Buffer.from(entry.base64, 'base64');
+        const fileId = randomUUID(), extension = entry.extension || 'docx';
+        const path = prefix + `originals/${fileId}.${extension}`;
+        const options = { ...writeOptions, contentType:documentTypes[extension], allowOverwrite:false };
+        const cleanup = [prefix + `pending/${uploadId}.json`];
+        if (entry.count) {
+          cleanup.push(prefix + incoming + 'manifest');
+          for (let i=0;i<entry.count;i++) cleanup.push(prefix + incoming + i);
+        }
+        if (storage.putMany) {
+          await storage.putMany([{path,bytes,options}, ...cleanup.map(path => ({path,remove:true}))]);
+        } else {
+          await storage.put(path,bytes,options);
+          for (const key of cleanup) await storage.del(key);
+        }
         version.original = { ...(entry.pdfPages && { pdfPages: entry.pdfPages }), fileId, extension: entry.extension || 'docx', fileName: entry.fileName, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }; version.fileName = entry.fileName;
-        await storage.del(pendingPath);
       },
       async discard(version) { if (version.original) await storage.del(prefix + 'originals/' + originalPath(version.original)); },
       async read(version) {
@@ -129,7 +149,7 @@ export function createCloudStore(workspace, master, storage, { initialDb = seed,
   };
   result.originals.parts = createUploadParts({
     put: (key, bytes) => storage.put(prefix + key, bytes, {...writeOptions, ttlDays:1, allowOverwrite:true}),
-    get: async key => { const item = await storage.get(prefix + key, readOptions); return item?.statusCode === 200 ? Buffer.from(await new Response(item.stream).arrayBuffer()) : null; },
+    get: getUploadPart,
     del: key => storage.del(prefix + key),
   }, result.originals);
   return result;

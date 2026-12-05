@@ -433,7 +433,9 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       if(!files[p]&&/^\/(?:login|register|restore|gov|expert|notifications|profile|help|sources|samples|privacy|terms|app)(?:\/|$)/.test(p))files[p]=['index.html','text/html; charset=utf-8'];
       if (!files[p] || !['GET', 'HEAD'].includes(req.method)) throw fail('Страница не найдена.', 404);
       const [file, type] = files[p]; res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' }); res.end(req.method === 'HEAD' ? undefined : await readFile(join(root, 'public', file)));
-    } catch (e) { if (!res.headersSent) json(res, e.status || 500, { error: e.status ? e.message : 'Не удалось выполнить действие. Данные не изменены.' }); else res.end(); }
+     } catch (e) {
+      if (e.githubOperation) console.error('kruzhivo: GitHub storage request failed', { operation:e.githubOperation, status:e.githubStatus || 0 });
+      if (!res.headersSent) json(res, e.status || 500, { error: e.status ? e.message : 'Не удалось выполнить действие. Данные не изменены.' }); else res.end(); }
   });
   return { server, handler: server.listeners('request')[0], store, close: async () => { for (const c of jobs.values()) c.abort(); await new Promise(resolve => server.close(resolve)); } };
 }
