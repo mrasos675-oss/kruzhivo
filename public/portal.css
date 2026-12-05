@@ -982,3 +982,11 @@ dialog{max-height:calc(100dvh - 32px)}
 .document-full-text{white-space:pre-wrap;overflow-wrap:anywhere;margin-block-end:12px}
 .document-preview .structure-list{padding-top:12px}
 .document-preview>.actions:empty{display:none}
+
+/* Sign-out follows navigation sizing in both sidebar states. */
+.sidebar-footer{padding-top:8px}
+.sidebar-footer .sidebar-logout{display:flex;align-items:center;gap:8px;min-height:44px;padding:11px 12px;font-size:.875rem;font-weight:500;line-height:1.45}
+.sidebar-logout .logout-icon{flex-shrink:0}
+@media(min-width:769px){
+ .sidebar-collapsed .sidebar-footer .sidebar-logout{flex-direction:column;gap:2px;padding:8px 4px;font-size:.6875rem;line-height:1.35}
+}
