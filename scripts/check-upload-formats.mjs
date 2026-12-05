@@ -20,6 +20,8 @@ try{
   await page.$eval('[name=name]',e=>{e.value='Проверка формата';e.dispatchEvent(new Event('input',{bubbles:true}));});
   await page.select('[name=kind]','Постановление');
   if(await page.$('[name=source]'))await page.select('[name=source]','draft');
+  assert.equal(await page.$$eval('[name=transferMode]:checked',items=>items.length),0);
+  await page.click('[name=transferMode][value=text]');
   await page.click('#upload-form button[type=submit]');
   await page.waitForFunction(()=>location.pathname.endsWith('/prepare'),{timeout:15000});
   assert.match(await page.$eval('main',e=>e.textContent),/Проверка формата/);
