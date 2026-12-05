@@ -998,3 +998,5 @@ dialog{max-height:calc(100dvh - 32px)}
  .content:has(.run-progress)>.stack>.actions{display:grid;grid-template-columns:minmax(0,1fr)}
  .content:has(.run-progress)>.stack>.actions>.btn{width:100%}
 }
+
+.content:has(.run-progress)>.stack>*{margin-block:0}
