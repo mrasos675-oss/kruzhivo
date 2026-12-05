@@ -982,3 +982,20 @@ dialog{max-height:calc(100dvh - 32px)}
 .document-full-text{white-space:pre-wrap;overflow-wrap:anywhere;margin-block-end:12px}
 .document-preview .structure-list{padding-top:12px}
 .document-preview>.actions:empty{display:none}
+
+/* Equal queue actions; text identifies the action independently of colour. */
+.expert-catalog .expert-catalog-action{
+ display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;
+ width:160px;min-height:44px;padding:10px 12px;margin:0;
+ font-size:.875rem;line-height:1.4;font-weight:600;white-space:nowrap;
+ background:var(--tint);color:var(--accent);border:1px solid var(--accent);
+ text-align:center;text-decoration:none;
+}
+.expert-catalog .expert-catalog-action:is(:hover,:focus-visible){
+ background:var(--accent-hover);color:var(--surface);border-color:var(--accent-hover);
+}
+.expert-catalog .expert-catalog-action:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.expert-catalog .expert-catalog-action:disabled{
+ background:var(--tint);color:var(--muted);border-style:dashed;cursor:not-allowed;
+}
+@media(max-width:650px){.expert-catalog td:last-child .expert-catalog-action{width:100%}}
