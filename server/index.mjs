@@ -195,7 +195,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       const expertMatch=p.match(/^\/api\/expert-cases\/([a-f0-9-]{36})(?:\/(accept|invite|start|messages|draft|sign|new-draft|conclusions\/([0-9]+)\.docx))?$/);
       if(expertMatch){const [,caseId,action,number]=expertMatch;
         if(req.method==='GET'&&!action)return json(res,200,await expertReview.get(caseId));
-        if(req.method==='GET'&&number){const c=await expertReview.get(caseId),bytes=expertDocx(c,Number(number));res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','Content-Disposition':'attachment; filename="expert-conclusion-v'+number+'.docx"'});return res.end(bytes);}
+        if(req.method==='GET'&&number){const c=await expertReview.get(caseId),bytes=expertDocx(c,Number(number));res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','Content-Disposition':expertConclusionDisposition(c,number)});return res.end(bytes);}
         if(req.method==='POST'||req.method==='PUT'){const b=await jsonBody(req);const result=action==='accept'?await expertReview.accept(caseId,b.token,account?{...b.profile,name:account.displayName,accountId:account.id,username:account.username}:b.profile):action==='invite'?await expertReview.invite(caseId):action==='start'?await expertReview.start(caseId):action==='messages'?await expertReview.message(caseId,b.text):action==='draft'?await expertReview.save(caseId,b.text,b.revision,!!history):action==='sign'?await expertReview.sign(caseId,b.revision,!!history,b.text):action==='new-draft'?await expertReview.newDraft(caseId):null;if(result){
           if(result.history){
             const {runId, conclusion}=result.history;
@@ -392,3 +392,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   app.server.on('error', e => { console.error(e.code === 'EADDRINUSE' ? 'Порт занят. Укажите другой PORT в .env.' : 'Не удалось запустить локальный сервер.'); process.exitCode = 1; });
 }
 
+
+function expertConclusionDisposition(c,number){
+  const clean=value=>String(value||'').normalize('NFC').replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g,' ').replace(/\s+/gu,' ').trim().replace(/[. ]+$/u,'');
+  const title=Array.from(clean(c.document?.name)).slice(0,70).join('');
+  const id=clean(c.id);
+  const name=['Заключение',title,'дело '+id,'v'+Number(number)].filter(Boolean).join(' — ')+'.docx';
+  return 'attachment; filename="conclusion-'+id+'-v'+Number(number)+'.docx"; filename*=UTF-8\'\''+encodeURIComponent(name).replace(/['()*]/g,ch=>'%'+ch.charCodeAt(0).toString(16).toUpperCase());
+}
