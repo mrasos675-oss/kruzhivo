@@ -203,3 +203,24 @@ test('Polza streaming reconstructs split UTF-8 chunks and rejects incomplete res
   const oversizedEnvelope = async () => new Response(serviceData + first + second, { headers: { 'Content-Type': 'text/event-stream' } });
   assert.deepEqual(await completion('JSON', {}, { connection, key: 'test-key', fetcher: oversizedEnvelope }), { текст: 'да' });
 });
+
+test('The worker resolves only Polza synthetic DNS to validated public addresses',async()=>{
+ const {polzaWorkerLookup}=await import('../server/polza-worker-network.mjs');
+ const record=address=>({address,family:4});
+ const check=(host,local,remote)=>new Promise(resolve=>{
+  let fallback=false;
+  polzaWorkerLookup(host,{all:true},(error,addresses)=>resolve({code:error?.message,addresses,fallback}),{
+   lookup:(_host,_options,done)=>done(null,[record(local)]),
+   resolvePublic:async()=>{fallback=true;return [record(remote)];},
+  });
+ });
+ assert.deepEqual(await check('polza.ai','240.0.0.66','91.184.237.15'),
+  {code:undefined,addresses:[record('91.184.237.15')],fallback:true});
+ assert.equal((await check('polza.ai','240.0.0.66','127.0.0.1')).code,'API_NETWORK_BLOCKED');
+ assert.deepEqual(await check('other.example','240.0.0.66','91.184.237.15'),
+  {code:'API_NETWORK_BLOCKED',addresses:undefined,fallback:false});
+ assert.deepEqual(await check('polza.ai','127.0.0.1','91.184.237.15'),
+  {code:'API_NETWORK_BLOCKED',addresses:undefined,fallback:false});
+ assert.deepEqual(await check('polza.ai','91.184.237.149','91.184.237.15'),
+  {code:undefined,addresses:[record('91.184.237.149')],fallback:false});
+});

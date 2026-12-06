@@ -3,8 +3,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pipeline } from './engine.mjs';
 import { nextStage } from './run-stages.mjs';
 import { workerChunkBytes, workerProviderMs } from './background-review.mjs';
+import { fetchWorkerProvider } from './polza-worker-network.mjs';
 
-export function createReviewWorker({origin,token,request=fetch,fetcher,log=console.error}) {
+export function createReviewWorker({origin,token,request=fetch,fetcher=fetchWorkerProvider,log=console.error}) {
   const url=new URL('/api/internal/review-worker',origin);
   if(url.protocol!=='https:'||url.username||url.password||typeof token!=='string'||token.length<43)
     throw Error('Укажите HTTPS-адрес сайта и ключ обработчика.');
