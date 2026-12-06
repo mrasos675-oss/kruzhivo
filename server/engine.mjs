@@ -135,7 +135,7 @@ export async function completion(system, payload, options) {
   const polza = connection.provider === 'polza';
   const signal = polza ? options.signal : AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(120000)]);
   const { content, finishReason } = await requestProvider(connection, options.key, system, payload, {
-    fetcher: options.fetcher, original: options.original, quickSummary: options.quickSummary,
+    fetcher: options.fetcher, original: options.original, skipReasoning: options.skipReasoning,
     stream: polza, onAttempt: options.onAttempt, signal,
   });
   if (typeof content === 'string' && options.key && content.includes(options.key)) throw fail('Ответ провайдера содержит недопустимые данные и не сохранён.', 502);
@@ -247,7 +247,9 @@ export async function pipeline(run, text, options, persist) {
     assertInputCapacity(prompt, payload);
     run.aiInputs.push({...stageInput(stage, payload), prompt});
     await update(stage, 'running', { aiInputs: run.aiInputs });
-    return completion(prompt, payload, { ...requestOptions(stage), quickSummary: prompt === summaryPrompt });
+    // Keep the entire document in the request while reducing generation time on Polza.
+    const skipReasoning = prompt === summaryPrompt || stage === 'analyst' && run.analysisMode === 'whole';
+    return completion(prompt, payload, { ...requestOptions(stage), skipReasoning });
   };
   function linkedPayload(stage, indexes, fields) {
     const payload = {

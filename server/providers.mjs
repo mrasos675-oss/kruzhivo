@@ -73,7 +73,7 @@ export function isPolzaDeepSeekFlash(connection) {
   return connection?.provider === 'polza' && connection.model === 'deepseek/deepseek-v4.1-flash-1017';
 }
 
-export function providerRequest(connection, key, system, payload, { stream = false, original, quickSummary = false } = {}) {
+export function providerRequest(connection, key, system, payload, { stream = false, original, skipReasoning = false } = {}) {
   const c = normalizeConnection(connection), headers = { 'Content-Type': 'application/json' }, message = JSON.stringify(payload);
   let url, body;
   if (c.protocol === 'anthropic') {
@@ -92,7 +92,7 @@ export function providerRequest(connection, key, system, payload, { stream = fal
     body = { model: c.model, messages: [{ role: 'system', content: system }, { role: 'user', content: message }], stream: c.provider === 'polza' && stream && !isPolzaDeepSeekFlash(c), ...(c.jsonMode ? { response_format: { type: 'json_object' } } : {}) };
     // Provider-specific parameters must never spill into other compatible APIs.
     if (c.provider === 'deepseek') body.thinking = { type: 'disabled' };
-    if (quickSummary && isPolzaDeepSeekFlash(c)) {
+    if (skipReasoning && isPolzaDeepSeekFlash(c)) {
       body.reasoning = { enabled: false };
     }
   }
@@ -242,8 +242,8 @@ export async function requestProvider(input, key, system, payload, options = {})
   }
 }
 
-async function performRequest(connection, key, system, payload, { fetcher, signal, onAttempt, stream = false, original, progress, quickSummary } = {}) {
-  const c = normalizeConnection(connection), request = providerRequest(c, key, system, payload, { stream, original, quickSummary });
+async function performRequest(connection, key, system, payload, { fetcher, signal, onAttempt, stream = false, original, progress, skipReasoning } = {}) {
+  const c = normalizeConnection(connection), request = providerRequest(c, key, system, payload, { stream, original, skipReasoning });
   const options = { method: 'POST', redirect: 'manual', dispatcher, signal, headers: request.headers, body: JSON.stringify(request.body) };
   let attempt = 0, report = () => {};
   const send = async () => {

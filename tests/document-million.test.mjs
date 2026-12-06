@@ -141,7 +141,10 @@ test('A fitting Polza DeepSeek document is analyzed whole on either start or res
  run.documentProgress.summaries=Array.from({length:4},(_,i)=>({part:i+1,summary:'Ранее сохранённый обзор'}));
  run.documentProgress.completedParts=4;
  run.status='failed';
- for(const candidate of [fixture(text).run,resumeRun(d,run,v)]){
+ const resumedFromOverview = resumeRun(d,run,v);
+ const failedWhole = { ...fixture(text).run, status:'failed', analysisMode:'whole', stages:{analyst:'failed',reviewer:'not_started',editor:'not_started'} };
+ const resumedFromWhole = resumeRun({ ...d, runs:[failedWhole] },failedWhole,v);
+ for(const candidate of [fixture(text).run,resumedFromOverview,resumedFromWhole]){
   let calls=0;
   let persisted;
   const options={
@@ -149,6 +152,8 @@ test('A fitting Polza DeepSeek document is analyzed whole on either start or res
    signal:AbortSignal.timeout(10000),fetcher:async(_url,opts)=>{
     calls++;
     const body=JSON.parse(opts.body);
+    assert.deepEqual(body.reasoning,{enabled:false});
+    assert.equal(body.stream,false);
     const payload=JSON.parse(body.messages.at(-1).content);
     assert.equal(payload.document,text);
     assert.equal(payload.task,undefined);
