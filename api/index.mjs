@@ -14,7 +14,7 @@ import { createCloudStore } from '../server/cloud-store.mjs';
 import { createSharedConnection } from '../server/shared-connection.mjs';
 import { sessionFromCookie, newSession, checkOrigin, isAdmin, validAdminToken, adminCookie } from '../server/cloud-security.mjs';
 
-export function createHostedHandler({getDispatcher=createRunDispatcher,getMaster=()=>process.env.KRUZHIVO_SESSION_SECRET,getAdminToken=()=>process.env.KRUZHIVO_ADMIN_TOKEN,storage,fetcher,pilotMode=false,getAccounts=()=>process.env.KRUZHIVO_ACCOUNTS,getAdminAccount=()=>process.env.KRUZHIVO_ADMIN_ACCOUNT,getDemoLogin=()=>process.env.KRUZHIVO_DEMO_LOGIN==='1',authRequired=true,getRedisAuth=()=>null,getWorkerToken=()=>process.env.KRUZHIVO_REVIEW_WORKER_TOKEN,schedule=promise=>waitUntil(promise.catch(()=>console.error('kruzhivo: background job failed')))}={}) {
+export function createHostedHandler({getDispatcher=createRunDispatcher,getMaster=()=>process.env.KRUZHIVO_SESSION_SECRET,getAdminToken=()=>process.env.KRUZHIVO_ADMIN_TOKEN,storage,fetcher,pilotMode=false,getAccounts=()=>process.env.KRUZHIVO_ACCOUNTS,getAdminAccount=()=>process.env.KRUZHIVO_ADMIN_ACCOUNT,getDemoLogin=()=>process.env.KRUZHIVO_DEMO_LOGIN==='1',authRequired=true,getRedisAuth=()=>null,getWorkerToken=()=>null,schedule=promise=>waitUntil(promise.catch(()=>console.error('kruzhivo: background job failed')))}={}) {
 return async function handler(req, res) {
   const requestStartedAt = Date.now();
   res.setHeader('Cache-Control', 'private, no-store');
@@ -126,4 +126,7 @@ return async function handler(req, res) {
 
 }
 const runtimeStorage=createGithubStorage({allowPublicRepository:true,token:process.env.KRUZHIVO_GITHUB_TOKEN,master:process.env.KRUZHIVO_SESSION_SECRET});
-export default createHostedHandler({pilotMode:true,storage:runtimeStorage,getRedisAuth:()=>createRedisAuthStore()});
+export default createHostedHandler({
+  pilotMode:true,storage:runtimeStorage,getRedisAuth:()=>createRedisAuthStore(),
+  getWorkerToken:()=>process.env.KRUZHIVO_REVIEW_WORKER_TOKEN,
+});
