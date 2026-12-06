@@ -28,6 +28,17 @@ test('Dispatcher forwards cookies only to its configured origin, never follows r
  const send=createRunDispatcher({headers:{host:'own.example',cookie:'test-session'}},{production:'own.example',request});await send('run');assert.equal(sent.url,'https://own.example/api/runs/run/advance');assert.equal(sent.options.headers.Cookie,'test-session');assert.equal(sent.options.redirect,'error');
 });
 
+test('A transient dispatch error retries the same checkpoint',async()=>{
+ const bodies=[];
+ const request=async (_url,options)=>{
+  bodies.push(JSON.parse(options.body));
+  return new Response('{}',{status:bodies.length===1?503:202});
+ };
+ const send=createRunDispatcher({headers:{host:'own.example'}},{production:'own.example',request});
+ await send('run','checkpoint');
+ assert.deepEqual(bodies,[{dispatchId:'checkpoint'},{dispatchId:'checkpoint'}]);
+});
+
 test('Cold hosted requests continue separate stages, reject duplicate workers, and resume only the editor after failure',async()=>{
  const master=randomBytes(32).toString('base64url'),session=newSession(master),blob=storage(),store=createCloudStore(session.id,master,blob);await store.initialize();
  const connection={provider:'deepseek',protocol:'chat-completions',baseUrl:'https://api.deepseek.com',model:'deepseek-chat',jsonMode:true};await store.setCredential('test-key',connection.model,connection);
@@ -38,13 +49,27 @@ test('Cold hosted requests continue separate stages, reject duplicate workers, a
  else result={reviews:payload.findings.map(f=>({findingId:f.id,verdict:'supported',explanation:'Test',counterarguments:[],evidence:[],checks:{context:'Test',exception:'Test',applicability:'Test',freshness:'Test'},doubts:[]}))};
  return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify(result)}}]}));};
  const headers=()=>({'Content-Type':'application/json','x-kruzhivo-client':'1',Origin:origin,Cookie:session.cookie.split(';')[0]});
- let dispatches=0;const dispatcher=async id=>{dispatches++;const r=await fetch(base+'/api/runs/'+id+'/advance',{method:'POST',headers:headers(),body:'{}'});assert.equal(r.status,202);};
+ let dispatches=0, firstDispatchId;
+ const sendStage=(id,dispatchId)=>fetch(base+'/api/runs/'+id+'/advance',{method:'POST',headers:headers(),body:JSON.stringify({dispatchId})});
+ const dispatcher=async (id,dispatchId)=>{
+  dispatches++;
+  if(dispatches===1)firstDispatchId=dispatchId;
+  if(dispatches===2){
+   const stale=await sendStage(id,firstDispatchId);
+   assert.equal(stale.status,200);
+   await stale.json();
+  }
+  const r=await sendStage(id,dispatchId);
+  assert.equal(r.status,202);
+ };
+
  const server=http.createServer((req,res)=>createHostedHandler({getMaster:()=>master,getAdminToken:()=>null,authRequired:false,storage:blob,fetcher,getDispatcher:()=>dispatcher,schedule:p=>pending.push(p)})(req,res));
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+server.address().port;origin=base.replace('http:','https:');
  const post=async(path,body={})=>{const r=await fetch(base+'/api/'+path,{method:'POST',headers:headers(),body:JSON.stringify(body)});const data=await r.json();assert.equal(r.status,202,JSON.stringify(data));return data;};
  try{
  const db=await store.read(),doc=db.documents[2];block=true;const started=await post('documents/'+doc.id+'/runs',{versionId:doc.versions[0].id,mode:'api'});
- while(!unblock)await new Promise(r=>setTimeout(r,5));await post('runs/'+started.id+'/advance');assert.equal(calls,1);unblock();block=false;
+ while(!unblock)await new Promise(r=>setTimeout(r,5));const queuedId=(await store.read()).documents.find(d=>d.id===doc.id).runs.at(-1).execution.dispatchId;
+ await post('runs/'+started.id+'/advance',{dispatchId:queuedId});assert.equal(calls,1);unblock();block=false;
  for(let i=0;i<pending.length;i++)await pending[i];
  const failed=(await store.read()).documents.find(d=>d.id===doc.id).runs.at(-1);assert.equal(failed.status,'failed');assert.equal(failed.stages.analyst,'completed');assert.equal(failed.stages.reviewer,'completed');assert.equal(failed.stages.editor,'failed');assert.equal(dispatches,3);assert.equal(calls,3);
  const saved=JSON.stringify(failed);failEditor=false;const resumed=await post('runs/'+failed.id+'/resume');for(let i=0;i<pending.length;i++)await pending[i];

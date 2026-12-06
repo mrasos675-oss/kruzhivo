@@ -123,13 +123,15 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
     } catch { console.error('kruzhivo: could not prepare GitHub result'); }
   }
 
-  async function start(runId, runKey, permit) {
+  const queuedStage = () => ({ token:null, dispatchId:id(), expiresAt:Date.now()+90000 });
+
+  async function start(runId, runKey, permit, dispatchId) {
     const controller = new AbortController(); jobs.set(runId, controller);
     const diagnostics = [];
     const contexts = new Map();
     const expiresAt = (requestStartedAt ?? Date.now()) + stageLeaseMs;
     const signal = hosted ? hostedStageSignal(expiresAt, controller.signal) : controller.signal;
-    let lease, claimed = !dispatchStep, pending = false;
+    let lease, nextExecution, claimed = !dispatchStep, pending = false;
     let operation = 'claim_run';
     const logStorageError = (phase, error) => {
       if (!hosted || !error.githubOperation) return;
@@ -142,8 +144,8 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         lease = id();
         claimed = await store.change(db => {
           const r = locate(db, runId).r;
-          if (r.status !== 'running' || r.execution?.token && r.execution.expiresAt > Date.now()) return false;
-          r.execution = { token:lease, expiresAt };
+          if (r.status !== 'running' || r.execution?.dispatchId !== dispatchId || r.execution?.token && r.execution.expiresAt > Date.now()) return false;
+          r.execution = { token:lease, dispatchId, expiresAt };
           return true;
         });
         if (!claimed) return;
@@ -193,8 +195,15 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       }, update);
       await store.change(db => { locate(db, runId).r.providerDiagnostics = diagnostics; });
       if(dispatchStep&&nextStage(r)){
-        await store.change(db=>{const current=locate(db,runId).r;if(current.status!=='running'||current.execution?.token!==lease)throw fail('Запуск остановлен.',409);current.execution={token:null,expiresAt:Date.now()+90000};});
-        await dispatchStep(runId);pending=true;return;
+        nextExecution = queuedStage();
+        await store.change(db=>{
+          const current=locate(db,runId).r;
+          if(current.status!=='running'||current.execution?.token!==lease)throw fail('Запуск остановлен.',409);
+          current.execution=nextExecution;
+        });
+        await dispatchStep(runId,nextExecution.dispatchId);
+        pending=true;
+        return;
       }
       const completed = await store.change(db => {
         const { d, r: current, v } = locate(db, runId);
@@ -206,10 +215,12 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
     }
     catch (error) {
       logStorageError(operation, error);
+      if (hosted && error.dispatchStatus !== undefined) console.error('kruzhivo: stage dispatch failed', {runId,status:error.dispatchStatus});
       try {
         await store.change(db => {
           const r = locate(db, runId).r;
-          const ownsStage = !dispatchStep || r.execution?.token === lease || claimed && r.execution?.token === null;
+          const queuedHere = nextExecution && r.execution?.token === null && r.execution.dispatchId === nextExecution.dispatchId;
+          const ownsStage = !dispatchStep || r.execution?.token === lease || queuedHere;
           if (r.status !== 'running' || !ownsStage) return;
           const hostingDeadline = hosted && signal.reason === error && error.name === 'TimeoutError';
           const message = hostingDeadline ? 'Истекло время выполнения этапа на хостинге. Можно продолжить проверку.'
@@ -233,17 +244,17 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       }
     }
   }
-  function launch(runId, key, permit, newInvocation = false) {
+  function launch(runId, key, permit, dispatchId, newInvocation = false) {
     const work = async () => {
       if (newInvocation && dispatchStep) {
         try {
-          await dispatchStep(runId);
+          await dispatchStep(runId,dispatchId);
           return;
         } catch {
           console.warn('kruzhivo: stage dispatch failed; using current invocation', { runId });
         }
       }
-      await start(runId, key, permit);
+      await start(runId, key, permit, dispatchId);
     };
     if (schedule) schedule(work());
     else setImmediate(() => void work());
@@ -428,10 +439,11 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
           if (b.documentModel && b.documentModel!==connection.model) throw fail('Подключённая модель изменилась. Проверьте её перед отправкой документа.',409);
           if (b.mode !== 'api' || !v.original) throw fail('Оригинал доступен только для проверки загруженного файла моделью.',400); const support = originalSupport(runConnection,v.original.fileName); if (!support.supported) throw fail(support.message,400); }
         if (b.mode === 'demo') demoAnalysisCheck(v.text); const r = newRun(d, v, b.mode, sourceSnapshot, db.examples, runConnection.model); r.documentTransfer={mode:transferMode,...(transferMode==='original'?{fileName:v.original.fileName,sha256:v.original.sha256,...(v.original.pdfPages && {pageCount:v.original.pdfPages.length})}: {})}; if(transferMode==='original')r.limitations.push('Оригинал передаётся модели вместе с извлечённым текстом для сверки цитат. Цитаты, не найденные в извлечённом тексте, требуют ручной сверки.'); r.authorSnapshot=db.profile?Object.fromEntries(['fullName','organization','department','position'].map(k=>[k,db.profile[k]||''])):null; if (b.mode === 'api') { r.connection = runConnection; r.aiPolicy = policySnapshot(runConnection); r.aiPolicy.snapshotOrigin = 'captured_at_creation'; } d.runs.push(r); return r; });}catch(error){if(permit)await credentials.release(permit);throw error;}
-        if(dispatchStep)await store.change(db=>{const current=locate(db,r.id).r;current.orchestration='staged-v1';current.permit=permit;current.execution={token:null,expiresAt:Date.now()+90000};});
+        const execution = dispatchStep ? queuedStage() : undefined;
+        if(execution)await store.change(db=>{const current=locate(db,r.id).r;current.orchestration='staged-v1';current.permit=permit;current.execution=execution;});
         await saveSubmission(r.id);
         if (history && schedule) schedule(publishHistory(r.id));
-        launch(r.id, runKey, permit, true);
+        launch(r.id, runKey, permit, execution?.dispatchId, true);
         return json(res, 202, { id: r.id });
       }
       m = p.match(/^\/api\/runs\/([^/]+)\/status$/);
@@ -445,19 +457,20 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       if(req.method==='POST'&&m){
         const runId=m[1];
         if(m[2]==='advance'){
+          const {dispatchId}=await jsonBody(req);
           const {r}=locate(await store.read(),runId);
           if(!dispatchStep||r.orchestration!=='staged-v1')throw fail('Этот запуск не поддерживает поэтапное выполнение.',409);
-          if(r.status!=='running')return json(res,200,{status:r.status});
-          launch(runId, apiKey, r.permit);
+          if(r.status!=='running'||r.execution?.dispatchId!==dispatchId)return json(res,200,{status:r.status});
+          launch(runId, apiKey, r.permit, dispatchId);
           return json(res,202,{id:runId});
         }
         const previous=locate(await store.read(),runId).r;
         if(previous.mode==='api'&&(!apiKey||!sameDestination(previous.connection||connection,connection)||(previous.connection?.model||previous.model)!==connection.model))throw fail('Для продолжения нужно прежнее API-подключение и модель.',409);
         const permit=previous.mode==='api'&&credentials?.reserve?await credentials.reserve():null;
         let resumed;
-        try{resumed=await store.change(db=>{const {d,r,v}=locate(db,runId);if(d.runs.some(x=>x.status==='running'))throw fail('Для документа уже идёт проверка.',409);const next=resumeRun(d,r,v);if(dispatchStep){next.orchestration='staged-v1';next.permit=permit;next.execution={token:null,expiresAt:Date.now()+90000};}d.runs.push(next);return next;});}catch(error){if(permit)await credentials.release(permit);throw error;}
+        try{resumed=await store.change(db=>{const {d,r,v}=locate(db,runId);if(d.runs.some(x=>x.status==='running'))throw fail('Для документа уже идёт проверка.',409);const next=resumeRun(d,r,v);if(dispatchStep){next.orchestration='staged-v1';next.permit=permit;next.execution=queuedStage();}d.runs.push(next);return next;});}catch(error){if(permit)await credentials.release(permit);throw error;}
         await saveSubmission(resumed.id);
-        launch(resumed.id, apiKey, permit, true);
+        launch(resumed.id, apiKey, permit, resumed.execution?.dispatchId, true);
         return json(res,202,{id:resumed.id});
       }
       m = p.match(/^\/api\/runs\/([^/]+)\/cancel$/);

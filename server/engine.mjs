@@ -1,5 +1,5 @@
 import { documentLengthError } from '../shared/document-limits.mjs';
-import { documentParts, documentPlan, partContext, assertInputCapacity, mergeAnalyses, PART_CHARACTERS } from './long-document.mjs';
+import { documentParts, documentPlan, partContext, fitsInputCapacity, assertInputCapacity, mergeAnalyses, PART_CHARACTERS } from './long-document.mjs';
 import { buildProvisionGraph } from '../shared/provision-graph.mjs';
 import { randomUUID } from 'node:crypto';
 import { CATALOG, demoAnalysis, demoReview, demoEdit } from './catalog.mjs';
@@ -236,11 +236,19 @@ export async function pipeline(run, text, options, persist) {
     if (pages?.length) {
       payload.documentInstruction += ' В оригинале '+pages.length+' страниц. Для каждого замечания верни page (номер физической страницы с 1), point и короткую дословную цитату. Для Аналитика верни pagesRead — массив номеров всех реально прочитанных страниц. Не включай непрочитанные страницы.';
     }
+    assertInputCapacity(prompt, payload);
     run.aiInputs.push({...stageInput(stage, payload), prompt});
     await update(stage, 'running', { aiInputs: run.aiInputs });
-    assertInputCapacity(prompt, payload);
     return completion(prompt, payload, { ...requestOptions(stage), quickSummary: prompt === summaryPrompt });
   };
+  function linkedPayload(stage, indexes, fields) {
+    const payload = {
+      ...context, ...fields, documentOverview:run.documentProgress.summaries,
+      scope:fields.scope + ' Если полного текста связанной части нет, отметь, где нужна дополнительная сверка. Поле omittedPartIndexes содержит индексы частей, представленных только обзором.',
+    };
+    const related = partContext(text, parts, indexes, details => fitsInputCapacity(prompts[stage], { ...payload, ...details }));
+    return { ...payload, ...related };
+  }
   const step = async (stage, fn) => {
     options.signal.throwIfAborted(); await update(stage, 'running', !demo && stage === 'analyst' ? { aiPolicy: run.aiPolicy, aiTrace: run.aiTrace, ...(large && { documentProgress: run.documentProgress }) } : {});
     const result = await fn(); options.signal.throwIfAborted(); return result;
@@ -260,8 +268,11 @@ export async function pipeline(run, text, options, persist) {
       while (remaining().length) {
         const requested = remaining().slice(0, large ? 1 : 30);
         const indexes = large ? [...new Set(requested.flatMap(f => parts.filter(p => p.start <= text.indexOf(f.quote) + f.quote.length && p.end > text.indexOf(f.quote)).map(p => p.index)))] : [];
-        const related = large ? partContext(text, parts, indexes) : {document:text};
-        const response = await call(stage, { ...context, ...related, ...(large ? {documentOverview:run.documentProgress.summaries, scope:'Точные тексты связанных частей и обзор всего документа. Если обзора недостаточно для проверки, укажи недостаток данных; не делай категорический вывод.'} : {}), findings: requested, sources: run.sources });
+        const fields = { findings:requested, sources:run.sources };
+        const payload = large ? linkedPayload(stage,indexes,{
+          ...fields, scope:'Используй переданный точный текст и обзор документа. Когда обзора недостаточно для проверки, укажи недостаток данных.',
+        }) : { ...context, ...fields, document:text };
+        const response = await call(stage,payload);
         const before = results.size;
         await accept(response?.[output], requested);
         if (results.size === before) break;
@@ -288,10 +299,10 @@ export async function pipeline(run, text, options, persist) {
     }
     while (progress.analyses.length < parts.length) {
       const part = parts[progress.analyses.length];
-      const related = partContext(text,parts,[part.index]);
-      const payload = {...context,...related, documentOverview:progress.summaries,
-        scope:'Проверяй основную часть по всем 12 факторам; соседние и связанные части переданы как контекст. Обзор остальных частей помогает находить определения, исключения и связи. Обзор не является точной цитатой: если нужного полного текста нет, укажи limited и ограничение. Отсутствие правила в части не доказывает его отсутствие в документе.',
-        primaryPart:{index:part.index+1,start:part.start,end:part.end}, catalog:policy.catalog||CATALOG, sources:run.sources, examples:run.examples};
+      const payload = linkedPayload('analyst',[part.index],{
+        scope:'Проверяй основную часть по всем 12 факторам. Используй связанные фрагменты и обзоры для поиска определений, исключений и ссылок. Цитируй только точный текст. Если его не хватает, укажи limited. Отсутствие правила в части не доказывает его отсутствие в документе.',
+        primaryPart:{index:part.index+1,start:part.start,end:part.end}, catalog:policy.catalog||CATALOG, sources:run.sources, examples:run.examples,
+      });
       progress.analyses.push(validateAnalysis(await call('analyst',payload),text,run.sources));
       progress.phase='analysis';progress.completedParts=progress.analyses.length;progress.processedCharacters=part.end;
       await update('analyst','running',{documentProgress:progress});
@@ -299,7 +310,7 @@ export async function pipeline(run, text, options, persist) {
     }
     progress.phase='complete';
     const analysis=mergeAnalyses(progress.analyses);
-    analysis.limitations.push('Все символы документа проанализированы по частям в два прохода. Между частями переданы обзоры и полные тексты явно связанных пунктов. Неявные связи и неоднозначные ссылки требуют сверки специалистом; обзор не заменяет точную цитату.');
+    analysis.limitations.push('Все символы документа проанализированы по частям в два прохода. Между частями переданы обзоры и связанные фрагменты, поместившиеся в бюджет запроса. Неявные связи и неоднозначные ссылки требуют сверки специалистом; обзор не заменяет точную цитату.');
     await update('analyst','running',{documentProgress:progress});
     return analysis;
   }
