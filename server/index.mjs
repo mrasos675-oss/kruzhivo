@@ -125,21 +125,51 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
 
   async function start(runId, runKey, permit) {
     const controller = new AbortController(); jobs.set(runId, controller);
-    let lease;
-    if(dispatchStep){
-      lease=id();
-      const claimed=await store.change(db=>{const r=locate(db,runId).r;if(r.status!=='running'||r.execution?.token&&r.execution.expiresAt>Date.now())return false;r.execution={token:lease,expiresAt:Date.now()+stageLeaseMs};return true;});
-      if(!claimed){jobs.delete(runId);return;}
-    }
-    const { r, v } = structuredClone(locate(await store.read(), runId)); const key = runKey, selectedModel = r.model;
-    permit ||= r.permit;
-    let pending=false;
-    const diagnostics = [...(r.providerDiagnostics || [])];
+    const diagnostics = [];
     const contexts = new Map();
-    const update = async (stage, status, patch = {}) => { if (r.mode === 'api' && status === 'running' && (key !== apiKey || !sameDestination(r.connection || connection, connection) || credentials && !(await credentials.valid()))) throw fail('Подключение отключено или заменено. Проверьте настройки API.', 401); return store.change(db => { const current = locate(db, runId).r; if (current.status !== 'running'||lease&&current.execution?.token!==lease) throw fail('Запуск остановлен.', 409); Object.assign(current, patch); current.stages[stage] = status; current.stageTimes ||= {}; current.stageTimes[stage] ||= {}; if (status === 'running') current.stageTimes[stage].startedAt ||= now(); else current.stageTimes[stage].finishedAt = now(); }); };
+    let lease, claimed = !dispatchStep, pending = false;
+    let operation = 'claim_run';
+    const logStorageError = (phase, error) => {
+      if (!hosted || !error.githubOperation) return;
+      console.error('kruzhivo: GitHub storage request failed during analysis', {
+        runId, phase, operation:error.githubOperation, method:error.githubMethod, status:error.githubStatus || 0,
+      });
+    };
     try {
+      if (dispatchStep) {
+        lease = id();
+        claimed = await store.change(db => {
+          const r = locate(db, runId).r;
+          if (r.status !== 'running' || r.execution?.token && r.execution.expiresAt > Date.now()) return false;
+          r.execution = { token:lease, expiresAt:Date.now()+stageLeaseMs };
+          return true;
+        });
+        if (!claimed) return;
+      }
+      operation = 'read_run';
+      const { r, v } = structuredClone(locate(await store.read(), runId));
+      const key = runKey, selectedModel = r.model;
+      permit ||= r.permit;
+      diagnostics.push(...(r.providerDiagnostics || []));
+      const update = async (stage, status, patch = {}) => {
+        if (r.mode === 'api' && status === 'running' && (key !== apiKey || !sameDestination(r.connection || connection, connection) || credentials && !(await credentials.valid()))) {
+          throw fail('Подключение отключено или заменено. Проверьте настройки API.', 401);
+        }
+        return store.change(db => {
+          const current = locate(db, runId).r;
+          if (current.status !== 'running' || lease && current.execution?.token !== lease) throw fail('Запуск остановлен.', 409);
+          Object.assign(current, patch);
+          current.stages[stage] = status;
+          current.stageTimes ||= {};
+          current.stageTimes[stage] ||= {};
+          if (status === 'running') current.stageTimes[stage].startedAt ||= now();
+          else current.stageTimes[stage].finishedAt = now();
+        });
+      };
+      operation = 'renew_provider_permit';
       if(permit&&credentials?.touch)await credentials.touch(permit);
       const signal = hosted ? AbortSignal.any([controller.signal, AbortSignal.timeout(dispatchStep?250000:280000)]) : controller.signal;
+      operation = 'run_stage';
       await pipeline(r, v.text, {
         original: r.documentTransfer?.mode === 'original' ? { fileName: v.original.fileName, mediaType: documentTypes[originalExtension(v.original)], pages: v.original.pdfPages, base64: (await originals.read(v)).toString('base64') } : undefined,
         singleStage:!!dispatchStep, key, model: selectedModel, connection: r.connection || connection, signal, fetcher,
@@ -172,12 +202,32 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         return { d, r: current, v };
       });
     }
-    catch (e) { await store.change(db => { const x = locate(db, runId).r; if (x.status === 'running'&&(!lease||x.execution?.token===lease||x.execution?.token===null)) { finishInterrupted(x, 'failed', e.name === 'TimeoutError' ? 'Превышено время ожидания этапа. Можно продолжить проверку.' : e.status ? e.message : 'Проверка прервана. Можно продолжить проверку.'); } }); }
-    finally {
+    catch (error) {
+      logStorageError(operation, error);
       try {
-        if (!pending) await store.change(db => { locate(db, runId).r.providerDiagnostics = diagnostics; });
-      } catch { console.error('kruzhivo: diagnostics save failed', { runId, phase: 'diagnostics_save_failed' }); }
-      jobs.delete(runId); if(permit&&!pending&&(locate(await store.read(),runId).r.status!=='running'))await credentials.release(permit); if(!pending)await saveRunResult(runId); }
+        await store.change(db => {
+          const r = locate(db, runId).r;
+          const ownsStage = !dispatchStep || r.execution?.token === lease || claimed && r.execution?.token === null;
+          if (r.status !== 'running' || !ownsStage) return;
+          const message = error.name === 'TimeoutError' ? 'Превышено время ожидания этапа. Можно продолжить проверку.'
+            : error.status ? error.message : 'Проверка прервана. Можно продолжить проверку.';
+          finishInterrupted(r, 'failed', message);
+          if (diagnostics.length) r.providerDiagnostics = diagnostics;
+        });
+      } catch (saveError) {
+        logStorageError('save_run_failure', saveError);
+      }
+    } finally {
+      if (jobs.get(runId) === controller) jobs.delete(runId);
+      if (claimed && !pending) {
+        try {
+          if (permit && locate(await store.read(), runId).r.status !== 'running') await credentials.release(permit);
+        } catch (error) {
+          logStorageError('release_provider_permit', error);
+        }
+        await saveRunResult(runId);
+      }
+    }
   }
   const canEditSources=()=>account?account.role==='expert':!hosted||access?.canManage===true;
   const availableSources=async(workspace)=>{

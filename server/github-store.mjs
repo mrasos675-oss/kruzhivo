@@ -34,10 +34,32 @@ export function createGithubStorage({token,master,repository='mrasos675-oss/kruz
  async function call(path,{method='GET',data,headers={},allowed=[]}={}){
   if(!token||typeof master!=='string'||master.length<43)throw unavailable();
   const operation=path.startsWith('/git/')?path.split('/')[2]:path.startsWith('/contents/')?'index':'repository';
-  let response;try{response=await request(base+path,{method,redirect:'error',headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(data?{'Content-Type':'application/json'}:{}),...headers},...(data?{body:JSON.stringify(data)}:{}),signal:AbortSignal.timeout(15000)});}catch{const e=unavailable();e.githubOperation=operation;throw e;}
-  if(response.status===304||allowed.includes(response.status))return {status:response.status,response};
-  if(!response.ok){const e=unavailable();e.githubStatus=response.status;e.githubOperation=operation;throw e;}
-  let json;try{json=await response.json();}catch{const e=unavailable();e.githubOperation=operation;e.githubStatus=response.status;throw e;}return {status:response.status,response,json};
+  // Git objects are immutable. Replays of ref writes can race another worker's update.
+  const safeToRetry = method === 'GET' || (method === 'POST' && ['/git/blobs','/git/trees','/git/commits'].includes(path));
+  const signal = AbortSignal.timeout(15000);
+  const retryable = [500,502,503,504];
+  for (let attempt = 0; ; attempt++) {
+   let response;
+   try {
+    response = await request(base + path, {method,redirect:'error',headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(data?{'Content-Type':'application/json'}:{}),...headers},...(data?{body:JSON.stringify(data)}:{}),signal});
+   } catch {
+    // Network failures have no HTTP status.
+   }
+   if (safeToRetry && attempt === 0 && !signal.aborted && (!response || retryable.includes(response.status))) {
+    await response?.body?.cancel().catch(() => {});
+    await sleep(250);
+    continue;
+   }
+   if (response && (response.status === 304 || allowed.includes(response.status))) return {status:response.status,response};
+   if (response?.ok) {
+    try { return {status:response.status,response,json:await response.json()}; } catch {}
+   }
+   const error = unavailable();
+   error.githubOperation = operation;
+   error.githubMethod = method;
+   error.githubStatus = response?.status || 0;
+   throw error;
+  }
  }
  async function verify(){
   verified??=call('').then(({json})=>{if((json.private!==true&&!(allowPublicRepository&&json.private===false))||json.full_name?.toLowerCase()!==repository.toLowerCase())throw unavailable();}).catch(e=>{verified=undefined;throw e;});

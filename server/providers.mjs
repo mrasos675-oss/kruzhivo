@@ -69,7 +69,7 @@ export function guardedLookup(hostname, options, callback, lookup = dnsLookup) {
   });
 }
 const dispatcher = new Agent({ connect: { lookup: guardedLookup } });
-export function providerRequest(connection, key, system, payload, { stream = false, original } = {}) {
+export function providerRequest(connection, key, system, payload, { stream = false, original, quickSummary = false } = {}) {
   const c = normalizeConnection(connection), headers = { 'Content-Type': 'application/json' }, message = JSON.stringify(payload);
   let url, body;
   if (c.protocol === 'anthropic') {
@@ -88,6 +88,9 @@ export function providerRequest(connection, key, system, payload, { stream = fal
     body = { model: c.model, messages: [{ role: 'system', content: system }, { role: 'user', content: message }], stream: c.provider === 'polza' && stream, ...(c.jsonMode ? { response_format: { type: 'json_object' } } : {}) };
     // Provider-specific parameters must never spill into other compatible APIs.
     if (c.provider === 'deepseek') body.thinking = { type: 'disabled' };
+    if (quickSummary && c.provider === 'polza' && c.model === 'deepseek/deepseek-v4.1-flash-1017') {
+      body.reasoning = { enabled: false };
+    }
   }
   if (original) {
     const support = originalSupport(c, original.fileName);
@@ -123,6 +126,7 @@ async function streamedCompletion(response, report = () => {}, progress = () => 
   // model text separately so the framing does not consume the result budget.
   const maxResultBytes = 2 * 1024 * 1024, maxStreamBytes = 32 * 1024 * 1024;
   let streamBytes = 0, resultBytes = 0, buffer = '', content = '', finishReason, done = false, responseId;
+  let sawReasoning = false, sawText = false;
   const consume = frame => {
     const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
     if (!data) return;
@@ -135,13 +139,23 @@ async function streamedCompletion(response, report = () => {}, progress = () => 
       responseId = event.id;
     }
     const choice = event.choices?.find(choice => choice.index === 0 || choice.index === undefined);
-    const delta = choice?.delta?.content;
-    if (typeof delta === 'string' && delta.length) {
-      report({ phase: content ? 'text_fragment' : 'first_text' });
-      progress();
-      resultBytes += Buffer.byteLength(delta);
+    const delta = choice?.delta;
+    const reasoning = delta?.reasoning || delta?.reasoning_content;
+    if (typeof reasoning === 'string' && reasoning.trim()) {
+      if (!sawReasoning) report({ phase: 'first_reasoning' });
+      sawReasoning = true;
+      if (!sawText) progress('reasoning');
+    }
+    const text = delta?.content;
+    if (typeof text === 'string' && text.length) {
+      if (text.trim()) {
+        report({ phase: sawText ? 'text_fragment' : 'first_text' });
+        sawText = true;
+        progress('text');
+      }
+      resultBytes += Buffer.byteLength(text);
       if (resultBytes > maxResultBytes) throw fail('Текст ответа провайдера слишком большой.', 502);
-      content += delta;
+      content += text;
     }
     if (typeof choice?.finish_reason === 'string') finishReason = choice.finish_reason;
   };
@@ -162,7 +176,7 @@ async function streamedCompletion(response, report = () => {}, progress = () => 
     if (!done) report({ phase: 'transfer_completed' });
     return { content, finishReason };
   } catch (error) {
-    report({ phase: 'stream_failed', code: content ? 'STREAM_INTERRUPTED' : 'FIRST_TEXT_FAILED' });
+    report({ phase: 'stream_failed', code: sawText ? 'STREAM_INTERRUPTED' : sawReasoning ? 'REASONING_INTERRUPTED' : 'FIRST_TEXT_FAILED' });
     if (error.status) throw error;
     throw fail('Поток ответа Polza не удалось прочитать до конца.', 502);
   }
@@ -181,7 +195,7 @@ function networkCode(error, signal) {
   return [cause?.code, cause?.message, error?.code].find(code => networkCodes.has(code)) || 'NETWORK_ERROR';
 }
 
-// All attempts share one budget; first text and stalled text have separate clocks.
+// Metadata and keepalives never extend the shared deadline.
 export const polzaWait = Object.freeze({ firstTextMs: 165000, idleMs: 45000, totalMs: 240000 });
 export async function requestProvider(connection, key, system, payload, options = {}) {
   if (connection.provider !== 'polza') return performRequest(connection, key, system, payload, options);
@@ -189,10 +203,16 @@ export async function requestProvider(connection, key, system, payload, options 
   const controller = new AbortController();
   const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
   let phaseTimer, totalTimer, listener;
-  const expire = message => controller.abort(fail(message + ' Завершённые этапы сохранены; можно продолжить проверку.', 504));
-  const arm = (ms, message) => { clearTimeout(phaseTimer); phaseTimer = setTimeout(() => expire(message), ms); };
-  arm(limits.firstTextMs, 'Не получен первый текст ответа ИИ вовремя.');
-  totalTimer = setTimeout(() => expire('Превышено общее время запроса ИИ.'), limits.totalMs);
+  const expire = (code, message) => {
+    options.onAttempt?.({ phase: 'stream_timeout', code, at: new Date().toISOString() });
+    controller.abort(fail(message, 504));
+  };
+  const arm = (ms, code, message) => {
+    clearTimeout(phaseTimer);
+    phaseTimer = setTimeout(() => expire(code, message), ms);
+  };
+  arm(limits.firstTextMs, 'FIRST_FRAGMENT_TIMEOUT', 'Не получен первый текст или фрагмент рассуждения ИИ вовремя.');
+  totalTimer = setTimeout(() => expire('TOTAL_TIMEOUT', 'Превышено общее время запроса ИИ.'), limits.totalMs);
   try {
     signal.throwIfAborted();
     const aborted = new Promise((_, reject) => {
@@ -201,7 +221,11 @@ export async function requestProvider(connection, key, system, payload, options 
     });
     return await Promise.race([performRequest(connection, key, system, payload, {
       ...options, signal,
-      progress: () => { if (!signal.aborted) arm(limits.idleMs, 'Поток ответа ИИ остановился.'); },
+      progress: kind => {
+        if (signal.aborted) return;
+        if (kind === 'reasoning') arm(limits.idleMs, 'REASONING_IDLE_TIMEOUT', 'Модель перестала передавать данные до начала итогового ответа.');
+        else arm(limits.idleMs, 'TEXT_IDLE_TIMEOUT', 'Поток ответа ИИ остановился.');
+      },
     }), aborted]);
   } finally {
     clearTimeout(phaseTimer); clearTimeout(totalTimer);
@@ -209,8 +233,8 @@ export async function requestProvider(connection, key, system, payload, options 
   }
 }
 
-async function performRequest(connection, key, system, payload, { fetcher, signal, onAttempt, stream = false, original, progress } = {}) {
-  const c = normalizeConnection(connection), request = providerRequest(c, key, system, payload, { stream, original });
+async function performRequest(connection, key, system, payload, { fetcher, signal, onAttempt, stream = false, original, progress, quickSummary } = {}) {
+  const c = normalizeConnection(connection), request = providerRequest(c, key, system, payload, { stream, original, quickSummary });
   const options = { method: 'POST', redirect: 'manual', dispatcher, signal, headers: request.headers, body: JSON.stringify(request.body) };
   let attempt = 0, report = () => {};
   const send = async () => {

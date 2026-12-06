@@ -21,8 +21,49 @@ test('continued text outlives first-text limit but stays within total budget', a
   const result = await call({ waitLimits: { firstTextMs: 100, idleMs: 100, totalMs: 1000 }, fetcher: stream([[10, frame('{')], [60, frame('"ok":')], [60, frame('true}', 'stop')]]) });
   assert.equal(result.content, '{"ok":true}');
 });
+const reasoningFrame = (field, text) => 'data: ' + JSON.stringify({
+  id: 'answer-1', choices: [{ index: 0, delta: { [field]: text } }]
+}) + '\n\n';
+
+test('Substantive reasoning extends the wait without entering the final answer', async () => {
+  const events = [];
+  const result = await call({
+    waitLimits: { firstTextMs: 100, idleMs: 140, totalMs: 1000 },
+    onAttempt: event => events.push(event),
+    fetcher: stream([
+      [0, reasoningFrame('reasoning', 'служебный текст')],
+      [120, reasoningFrame('reasoning_content', 'ещё служебный текст')],
+      [20, frame('{"ok":true}', 'stop')]
+    ]),
+  });
+  assert.equal(result.content, '{"ok":true}');
+  assert.equal(result.finishReason, 'stop');
+  assert.deepEqual(events.filter(e => ['first_reasoning','first_text','transfer_completed'].includes(e.phase)).map(e => e.phase),
+    ['first_reasoning','first_text','transfer_completed']);
+  assert.ok(!JSON.stringify(events).includes('служебный'));
+});
+
+test('Reasoning cannot hide a stalled final answer and does not cause a resend', async () => {
+  let calls = 0;
+  const events = [];
+  const fetcher = stream([[0, frame('{')], [15, reasoningFrame('reasoning', 'служебный')], [100, frame('}', 'stop')]]);
+  await assert.rejects(call({
+    waitLimits: { idleMs: 55, totalMs: 1000 },
+    fetcher: (...args) => { calls++; return fetcher(...args); },
+    onAttempt: event => events.push(event),
+  }), /Поток ответа ИИ остановился/);
+  assert.equal(calls, 1);
+  assert.ok(events.some(e => e.code === 'TEXT_IDLE_TIMEOUT'));
+});
+
+test('Reasoning alone cannot finish an analysis', async () => {
+  const result = await call({ fetcher: stream([[0, reasoningFrame('reasoning_content', 'служебный')], [0, frame('', 'length')]]) });
+  assert.equal(result.content, '');
+  assert.equal(result.finishReason, 'length');
+});
+
 test('heartbeat cannot hide missing first text', async () => {
-  await assert.rejects(call({ waitLimits: { firstTextMs: 25 }, fetcher: stream([[5, ': ping\n\n'], [60, frame('{}', 'stop')]]) }), /первый текст/);
+  await assert.rejects(call({ waitLimits: { firstTextMs: 25 }, fetcher: stream([[5, ': ping\n\n' + frame(' ')], [60, frame('{}', 'stop')]]) }), /первый текст/);
 });
 test('stalled text is rejected and never retried', async () => {
   let calls = 0;
