@@ -5,7 +5,7 @@ import { documentParts, documentHalves, documentPlan, partContext, fitsInputCapa
 import { extractDocument } from '../server/document-upload.mjs';
 import { zipFiles } from '../server/files.mjs';
 import { pipeline } from '../server/engine.mjs';
-import { CATALOG } from '../server/catalog.mjs';
+import { CATALOG, SAMPLE_TEXT, demoAnalysis } from '../server/catalog.mjs';
 import { newRun, version } from '../server/store.mjs';
 import { resumeRun } from '../server/run-stages.mjs';
 import { digest } from '../server/transparency.mjs';
@@ -185,4 +185,36 @@ test('connected consecutive parts preserve boundary quotes without duplicated ma
  const context=partContext(text,parts,[0,1]);
  assert.equal(context.document.split(']\n')[1],text);
  assert.deepEqual(context.partIndexes,[0,1]);
+});
+
+test('A full-text continuation uses the matching saved reply and reconciles coverage with verified citations',async()=>{
+ const {d,v,run}=fixture(SAMPLE_TEXT);
+ const connection=normalizeConnection({provider:'polza',model:'deepseek/deepseek-v4.1-flash-1017'});
+ const result=demoAnalysis(SAMPLE_TEXT);
+ const factor=result.findings[0].factorId;
+ result.coverage.find(row=>row.factorId===factor).status='limited';
+ const options={wholeDocument:true,singleStage:true,key:'test',connection,signal:AbortSignal.timeout(10000)};
+ run.connection=connection;
+ await assert.rejects(pipeline(run,v.text,{...options,fetcher:async()=>response(result)},
+  async(_stage,status)=>{if(status==='completed')throw Error('interrupted after saving reply');}),/interrupted/);
+ run.limitations=structuredClone(run.aiInputs[0].payload.limitations);
+ run.status='failed';
+ const next=resumeRun(d,run,v);
+ next.reuseAnalystOnly=true;
+ next.createdAt=new Date(Date.parse(run.createdAt)+60_000).toISOString();
+ const blockedFetch=async()=>assert.fail('The paid Analyst call must not repeat');
+ await pipeline(next,v.text,{...options,fetcher:blockedFetch},async()=>{});
+ assert.equal(next.stages.analyst,'completed');
+ assert.equal(next.coverage.find(row=>row.factorId===factor).status,'finding');
+ assert.equal(next.aiInputs.length,run.aiInputs.length);
+ const different=resumeRun(d,run,v);
+ different.reuseAnalystOnly=true;
+ different.aiTrace[0].requestHash='different';
+ await assert.rejects(pipeline(different,v.text,{...options,fetcher:blockedFetch},async()=>{}),/сопоставить/);
+ let followups=0;
+ const partial=async()=>response(++followups===1?{reviews:[]}:{edits:[]});
+ await pipeline(next,v.text,{...options,fetcher:partial},async()=>{});
+ await pipeline(next,v.text,{...options,fetcher:partial},async()=>{});
+ assert.equal(followups,1);
+ assert.ok(next.findings.every(f=>f.review.needsManualReview&&f.editor.status==='skipped'));
 });

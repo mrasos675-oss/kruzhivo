@@ -493,11 +493,15 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
           launch(runId, apiKey, r.permit, dispatchId);
           return json(res,202,{id:runId});
         }
+        const body=await jsonBody(req);
         const previous=locate(await store.read(),runId).r;
+        if(body.reuseAnalystOnly===true&&(!backgroundCredential||previous.mode!=='api'||previous.documentTransfer?.mode==='original')){
+          throw fail('Продолжение с сохранённым ответом доступно для фоновой проверки текста.',409);
+        }
         if(previous.mode==='api'&&(!apiKey||!sameDestination(previous.connection||connection,connection)||(previous.connection?.model||previous.model)!==connection.model))throw fail('Для продолжения нужно прежнее API-подключение и модель.',409);
         const permit=previous.mode==='api'&&credentials?.reserve?await credentials.reserve():null;
         let resumed;
-        try{resumed=await store.change(db=>{const {d,r,v}=locate(db,runId);if(d.runs.some(x=>x.status==='running'))throw fail('Для документа уже идёт проверка.',409);const next=resumeRun(d,r,v);configureExecution(next,permit);d.runs.push(next);return next;},backgroundCredential);}catch(error){if(permit)await credentials.release(permit);throw error;}
+        try{resumed=await store.change(db=>{const {d,r,v}=locate(db,runId);if(d.runs.some(x=>x.status==='running'))throw fail('Для документа уже идёт проверка.',409);const next=resumeRun(d,r,v);if(body.reuseAnalystOnly===true)next.reuseAnalystOnly=true;configureExecution(next,permit);d.runs.push(next);return next;},backgroundCredential);}catch(error){if(permit)await credentials.release(permit);throw error;}
         await submitRun(resumed,apiKey,permit);
         return json(res,202,{id:resumed.id});
       }
