@@ -102,6 +102,24 @@ test('part summaries are preserved past the former limit and a matching historic
  assert.equal(calls,3);
 });
 
+test('Polza DeepSeek uses direct answers for overviews and its normal settings for analysis',async()=>{
+ const text='Я'.repeat(32001),{run}=fixture(text);
+ const requests=[];
+ const options={
+  key:'test',connection:normalizeConnection({provider:'polza',model:'deepseek/deepseek-v4.1-flash-1017'}),
+  signal:AbortSignal.timeout(10000),fetcher:async(_url,opts)=>{
+   const body=JSON.parse(opts.body);
+   const payload=JSON.parse(body.messages.at(-1).content);
+   requests.push({summary:!!payload.task,reasoning:body.reasoning});
+   return response(payload.task?{summary:'Краткий обзор.'}:emptyAnalysis());
+  },
+ };
+ await pipeline(run,text,options,async()=>{});
+ assert.deepEqual(requests.map(r=>r.reasoning),[{enabled:false},{enabled:false},undefined,undefined]);
+ assert.ok(requests.every(r=>r.summary===!!r.reasoning));
+ assert.equal(run.stages.analyst,'completed');
+});
+
 test('missing or blank summaries never advance the overview, regardless of length',async()=>{
  for(const value of [null,{},' '.repeat(2000)]){
   const text='я'.repeat(32001),{run}=fixture(text);

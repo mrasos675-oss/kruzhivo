@@ -132,7 +132,7 @@ export function validateEdits(raw, eligible) {
 
 export async function completion(system, payload, options) {
   const connection = normalizeConnection(options.connection || legacyConnection(options.model));
-  const { content, finishReason } = await requestProvider(connection, options.key, system, payload, { fetcher: options.fetcher, original: options.original, stream: connection.provider === 'polza', onAttempt: options.onAttempt, signal: AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(connection.provider === 'polza' ? 240000 : 120000)]) });
+  const { content, finishReason } = await requestProvider(connection, options.key, system, payload, { fetcher: options.fetcher, original: options.original, quickSummary: options.quickSummary, stream: connection.provider === 'polza', onAttempt: options.onAttempt, signal: AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(connection.provider === 'polza' ? 240000 : 120000)]) });
   if (typeof content === 'string' && options.key && content.includes(options.key)) throw fail('Ответ провайдера содержит недопустимые данные и не сохранён.', 502);
   const report = phase => options.onAttempt?.({ phase, at: new Date().toISOString() });
   report('response_received');
@@ -234,10 +234,10 @@ export async function pipeline(run, text, options, persist) {
     run.aiInputs.push({...stageInput(stage, payload), prompt});
     await update(stage, 'running', { aiInputs: run.aiInputs });
     assertInputCapacity(prompt, payload);
-    return completion(prompt, payload, requestOptions(stage));
+    return completion(prompt, payload, { ...requestOptions(stage), quickSummary: prompt === summaryPrompt });
   };
   const step = async (stage, fn) => {
-    options.signal.throwIfAborted(); await update(stage, 'running', !demo && stage === 'analyst' ? { aiPolicy: run.aiPolicy, aiTrace: run.aiTrace } : {});
+    options.signal.throwIfAborted(); await update(stage, 'running', !demo && stage === 'analyst' ? { aiPolicy: run.aiPolicy, aiTrace: run.aiTrace, ...(large && { documentProgress: run.documentProgress }) } : {});
     const result = await fn(); options.signal.throwIfAborted(); return result;
   };
   const finishFindings = async (stage, field, output, candidates, validate, label) => {

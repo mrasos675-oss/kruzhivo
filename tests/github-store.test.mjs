@@ -44,6 +44,40 @@ test('Rate limits and network errors are bounded and do not expose provider resp
  const api=fakeGithub();api.failStatus=429;await assert.rejects(make(api).get('any'),e=>e.status===503&&!e.message.includes('sensitive'));assert.equal(api.calls.length,1);
  await assert.rejects(createGithubStorage({token:'x',master,request:async()=>{throw Error('secret');}}).get('any'),e=>e.status===503&&!e.message.includes('secret'));
 });
+test('A transient GitHub error is retried once for reads and immutable writes',async()=>{
+ const api=fakeGithub(),tries=new Map();
+ const store=make(api,{sleep:async()=>{},request:async(url,options)=>{
+   const path=new URL(url).pathname;
+   if(path.endsWith('/git/blobs') || path.endsWith('/git/ref/heads/runtime-data')){
+     const count=tries.get(path)||0;
+     tries.set(path,count+1);
+     if(!count) return new Response('temporary GitHub failure',{status:503});
+   }
+   return api.request(url,options);
+ }});
+ await store.put('document','saved once');
+ assert.equal(await read(store,'document'),'saved once');
+ assert.equal([...tries.values()].length,2);
+ assert.ok([...tries.values()].every(count=>count>1));
+});
+
+test('A lost reply to a GitHub ref write is reported without replaying it',async()=>{
+ const api=fakeGithub();
+ await make(api).put('existing','first');
+ let writes=0;
+ const store=make(api,{sleep:async()=>{},request:async(url,options)=>{
+   const response=await api.request(url,options);
+   if(options.method==='PATCH'){
+     writes++;
+     return new Response('lost reply',{status:502});
+   }
+   return response;
+ }});
+ await assert.rejects(store.put('document','saved'),{githubOperation:'refs',githubMethod:'PATCH',githubStatus:502});
+ assert.equal(writes,1);
+ assert.equal(await read(make(api),'document'),'saved');
+});
+
 test('Existing cloud transactions keep both decisions across GitHub instances and reuse reads only when requested',async()=>{
  const api=fakeGithub(),storage=make(api),a=createCloudStore('work',master,storage,{reuseReads:true}),b=createCloudStore('work',master,make(api));await a.initialize();await a.ensure();await a.credential();
  await Promise.all([a.change(db=>db.examples.push({id:'a'})),b.change(db=>db.examples.push({id:'b'}))]);assert.deepEqual((await b.read()).examples.map(x=>x.id).sort(),['a','b']);
