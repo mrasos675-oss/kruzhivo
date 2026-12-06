@@ -207,7 +207,9 @@ export async function requestProvider(input, key, system, payload, options = {})
   const limits = { ...polzaWait, ...options.waitLimits };
   const controller = new AbortController();
   const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
-  const streaming = options.stream && !polzaCompleteResponse(connection);
+  const completeResponse = polzaCompleteResponse(connection);
+  const streaming = options.stream && !completeResponse;
+  const totalMs = completeResponse ? options.waitLimits?.totalMs : limits.totalMs;
   let phaseTimer, totalTimer, listener;
   const expire = (code, message) => {
     options.onAttempt?.({ phase: streaming ? 'stream_timeout' : 'response_timeout', code, at: new Date().toISOString() });
@@ -218,7 +220,8 @@ export async function requestProvider(input, key, system, payload, options = {})
     phaseTimer = setTimeout(() => expire(code, message), ms);
   };
   if (streaming) arm(limits.firstTextMs, 'FIRST_FRAGMENT_TIMEOUT', 'Не получен первый текст или фрагмент рассуждения ИИ вовремя.');
-  totalTimer = setTimeout(() => expire('TOTAL_TIMEOUT', 'Превышено общее время запроса ИИ.'), limits.totalMs);
+  // A complete response uses the caller's lifetime. Streaming connections retain their own budget.
+  if (totalMs !== undefined) totalTimer = setTimeout(() => expire('TOTAL_TIMEOUT', 'Превышено общее время запроса ИИ.'), totalMs);
   try {
     signal.throwIfAborted();
     const aborted = new Promise((_, reject) => {

@@ -4,7 +4,7 @@ import { documentLengthError } from '../shared/document-limits.mjs';
 import { sourceSetKey } from '../shared/run-sources.mjs';
 import { createUploadParts } from './upload-parts.mjs';
 import { documentTypes, originalExtension } from './document-upload.mjs';
-import { nextStage, resumeRun, stageLeaseMs } from './run-stages.mjs';
+import { nextStage, resumeRun, stageLeaseMs, hostedStageSignal } from './run-stages.mjs';
 import { manualExample } from './examples.mjs';
 import { reportDisposition } from './report-filename.mjs';
 import { documentKinds } from '../public/document-kinds.js';
@@ -64,7 +64,7 @@ function finishInterrupted(run, status, message) {
 }
 const json = (res, status, data) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); };
 
-export async function createApp({ dataDir = process.env.DATA_DIR || join(root, 'data'), initialKey = process.env.LLM_API_KEY || process.env.DEEPSEEK_API_KEY || '', initialModel = process.env.LLM_MODEL || process.env.DEEPSEEK_MODEL || 'deepseek-flash', initialConnection, fetcher, store: suppliedStore, originals: suppliedOriginals, hosted = false, pilotMode = false, trainingReader = false, queueExpert = null, credentials, access, schedule, dispatchStep, origin, reviewStore, sourceLibrary, actorId = 'local-demo', account, experts = [], bootstrapState, storageInfo = null, history = null } = {}) {
+export async function createApp({ dataDir = process.env.DATA_DIR || join(root, 'data'), initialKey = process.env.LLM_API_KEY || process.env.DEEPSEEK_API_KEY || '', initialModel = process.env.LLM_MODEL || process.env.DEEPSEEK_MODEL || 'deepseek-flash', initialConnection, fetcher, store: suppliedStore, originals: suppliedOriginals, hosted = false, pilotMode = false, trainingReader = false, queueExpert = null, credentials, access, schedule, dispatchStep, origin, reviewStore, sourceLibrary, actorId = 'local-demo', account, experts = [], bootstrapState, storageInfo = null, history = null, requestStartedAt } = {}) {
   const store = suppliedStore || await createStore(dataDir); const originals = suppliedOriginals || await createOriginals(dataDir); let apiKey = initialKey;
   const envConnection = process.env.LLM_PROVIDER ? { provider: process.env.LLM_PROVIDER, baseUrl: process.env.LLM_BASE_URL, protocol: process.env.LLM_PROTOCOL || 'chat-completions', model: process.env.LLM_MODEL || '', jsonMode: process.env.LLM_JSON_MODE !== 'false' } : null;
   let connection = normalizeConnection(initialConnection || (!hosted && envConnection) || (initialKey ? legacyConnection(initialModel) : emptyConnection()), { allowEmptyModel: true }); const jobs = new Map();
@@ -127,6 +127,8 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
     const controller = new AbortController(); jobs.set(runId, controller);
     const diagnostics = [];
     const contexts = new Map();
+    const expiresAt = (requestStartedAt ?? Date.now()) + stageLeaseMs;
+    const signal = hosted ? hostedStageSignal(expiresAt, controller.signal) : controller.signal;
     let lease, claimed = !dispatchStep, pending = false;
     let operation = 'claim_run';
     const logStorageError = (phase, error) => {
@@ -141,7 +143,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         claimed = await store.change(db => {
           const r = locate(db, runId).r;
           if (r.status !== 'running' || r.execution?.token && r.execution.expiresAt > Date.now()) return false;
-          r.execution = { token:lease, expiresAt:Date.now()+stageLeaseMs };
+          r.execution = { token:lease, expiresAt };
           return true;
         });
         if (!claimed) return;
@@ -167,8 +169,8 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         });
       };
       operation = 'renew_provider_permit';
+      signal.throwIfAborted();
       if(permit&&credentials?.touch)await credentials.touch(permit);
-      const signal = hosted ? AbortSignal.any([controller.signal, AbortSignal.timeout(dispatchStep?250000:280000)]) : controller.signal;
       operation = 'run_stage';
       await pipeline(r, v.text, {
         original: r.documentTransfer?.mode === 'original' ? { fileName: v.original.fileName, mediaType: documentTypes[originalExtension(v.original)], pages: v.original.pdfPages, base64: (await originals.read(v)).toString('base64') } : undefined,
@@ -209,7 +211,9 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
           const r = locate(db, runId).r;
           const ownsStage = !dispatchStep || r.execution?.token === lease || claimed && r.execution?.token === null;
           if (r.status !== 'running' || !ownsStage) return;
-          const message = error.name === 'TimeoutError' ? 'Превышено время ожидания этапа. Можно продолжить проверку.'
+          const hostingDeadline = hosted && signal.reason === error && error.name === 'TimeoutError';
+          const message = hostingDeadline ? 'Истекло время выполнения этапа на хостинге. Можно продолжить проверку.'
+            : error.name === 'TimeoutError' ? 'Превышено время ожидания этапа. Можно продолжить проверку.'
             : error.status ? error.message : 'Проверка прервана. Можно продолжить проверку.';
           finishInterrupted(r, 'failed', message);
           if (diagnostics.length) r.providerDiagnostics = diagnostics;
@@ -228,6 +232,21 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         await saveRunResult(runId);
       }
     }
+  }
+  function launch(runId, key, permit, newInvocation = false) {
+    const work = async () => {
+      if (newInvocation && dispatchStep) {
+        try {
+          await dispatchStep(runId);
+          return;
+        } catch {
+          console.warn('kruzhivo: stage dispatch failed; using current invocation', { runId });
+        }
+      }
+      await start(runId, key, permit);
+    };
+    if (schedule) schedule(work());
+    else setImmediate(() => void work());
   }
   const canEditSources=()=>account?account.role==='expert':!hosted||access?.canManage===true;
   const availableSources=async(workspace)=>{
@@ -412,7 +431,8 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         if(dispatchStep)await store.change(db=>{const current=locate(db,r.id).r;current.orchestration='staged-v1';current.permit=permit;current.execution={token:null,expiresAt:Date.now()+90000};});
         await saveSubmission(r.id);
         if (history && schedule) schedule(publishHistory(r.id));
-        if (schedule) schedule(start(r.id, runKey, permit)); else setImmediate(() => void start(r.id, runKey, permit)); return json(res, 202, { id: r.id });
+        launch(r.id, runKey, permit, true);
+        return json(res, 202, { id: r.id });
       }
       m = p.match(/^\/api\/runs\/([^/]+)\/status$/);
       if(req.method==='GET'&&m){
@@ -428,7 +448,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
           const {r}=locate(await store.read(),runId);
           if(!dispatchStep||r.orchestration!=='staged-v1')throw fail('Этот запуск не поддерживает поэтапное выполнение.',409);
           if(r.status!=='running')return json(res,200,{status:r.status});
-          if(schedule)schedule(start(runId,apiKey,r.permit));else setImmediate(()=>void start(runId,apiKey,r.permit));
+          launch(runId, apiKey, r.permit);
           return json(res,202,{id:runId});
         }
         const previous=locate(await store.read(),runId).r;
@@ -437,7 +457,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         let resumed;
         try{resumed=await store.change(db=>{const {d,r,v}=locate(db,runId);if(d.runs.some(x=>x.status==='running'))throw fail('Для документа уже идёт проверка.',409);const next=resumeRun(d,r,v);if(dispatchStep){next.orchestration='staged-v1';next.permit=permit;next.execution={token:null,expiresAt:Date.now()+90000};}d.runs.push(next);return next;});}catch(error){if(permit)await credentials.release(permit);throw error;}
         await saveSubmission(resumed.id);
-        if(schedule)schedule(start(resumed.id,apiKey,permit));else setImmediate(()=>void start(resumed.id,apiKey,permit));
+        launch(resumed.id, apiKey, permit, true);
         return json(res,202,{id:resumed.id});
       }
       m = p.match(/^\/api\/runs\/([^/]+)\/cancel$/);

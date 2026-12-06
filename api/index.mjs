@@ -15,6 +15,7 @@ import { sessionFromCookie, newSession, checkOrigin, isAdmin, validAdminToken, a
 
 export function createHostedHandler({getDispatcher=createRunDispatcher,getMaster=()=>process.env.KRUZHIVO_SESSION_SECRET,getAdminToken=()=>process.env.KRUZHIVO_ADMIN_TOKEN,storage,fetcher,pilotMode=false,getAccounts=()=>process.env.KRUZHIVO_ACCOUNTS,getAdminAccount=()=>process.env.KRUZHIVO_ADMIN_ACCOUNT,getDemoLogin=()=>process.env.KRUZHIVO_DEMO_LOGIN==='1',authRequired=true,getRedisAuth=()=>null,schedule=promise=>waitUntil(promise.catch(()=>console.error('kruzhivo: background job failed')))}={}) {
 return async function handler(req, res) {
+  const requestStartedAt = Date.now();
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -106,7 +107,7 @@ return async function handler(req, res) {
         return store.setCredential(key,model,connection);
       }, valid: () => usesShared?shared.valid(credential.revision):store.validCredential(credential.revision),
         ...(usesShared?{reserve:()=>shared.reserve(credential.revision),touch:token=>shared.touch(token,credential.revision),release:token=>shared.release(token)}:{}) },
-      dispatchStep:getDispatcher(req), schedule, history: pilotMode ? createGithubHistory(process.env.KRUZHIVO_GITHUB_TOKEN, storage) : null,
+      dispatchStep:getDispatcher(req), schedule, requestStartedAt, history: pilotMode ? createGithubHistory(process.env.KRUZHIVO_GITHUB_TOKEN, storage) : null,
     });
     await app.handler(req, res);
   } catch (e) {

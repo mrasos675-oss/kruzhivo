@@ -46,7 +46,7 @@ test('Cold hosted requests continue separate stages, reject duplicate workers, a
  const db=await store.read(),doc=db.documents[2];block=true;const started=await post('documents/'+doc.id+'/runs',{versionId:doc.versions[0].id,mode:'api'});
  while(!unblock)await new Promise(r=>setTimeout(r,5));await post('runs/'+started.id+'/advance');assert.equal(calls,1);unblock();block=false;
  for(let i=0;i<pending.length;i++)await pending[i];
- const failed=(await store.read()).documents.find(d=>d.id===doc.id).runs.at(-1);assert.equal(failed.status,'failed');assert.equal(failed.stages.analyst,'completed');assert.equal(failed.stages.reviewer,'completed');assert.equal(failed.stages.editor,'failed');assert.equal(dispatches,2);assert.equal(calls,3);
+ const failed=(await store.read()).documents.find(d=>d.id===doc.id).runs.at(-1);assert.equal(failed.status,'failed');assert.equal(failed.stages.analyst,'completed');assert.equal(failed.stages.reviewer,'completed');assert.equal(failed.stages.editor,'failed');assert.equal(dispatches,3);assert.equal(calls,3);
  const saved=JSON.stringify(failed);failEditor=false;const resumed=await post('runs/'+failed.id+'/resume');for(let i=0;i<pending.length;i++)await pending[i];
  const runs=(await store.read()).documents.find(d=>d.id===doc.id).runs;assert.equal(JSON.stringify(runs.find(r=>r.id===failed.id)),saved);assert.equal(runs.at(-1).id,resumed.id);assert.equal(runs.at(-1).status,'completed');assert.equal(calls,4);assert.equal(runs.at(-1).resumedFrom,failed.id);
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}

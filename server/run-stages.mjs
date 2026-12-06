@@ -1,8 +1,18 @@
+import vercelConfig from '../vercel.json' with { type: 'json' };
 import { newRun } from './store.mjs';
 import { fail } from './files.mjs';
 export const stages=['analyst','reviewer','editor'];
 export const nextStage=run=>stages.find(stage=>!['completed','skipped'].includes(run.stages[stage]));
-export const stageLeaseMs=270000;
+export const stageLeaseMs = vercelConfig.functions['api/index.mjs'].maxDuration * 1000;
+const saveReserveMs = 20_000;
+
+export function hostedStageSignal(expiresAt, cancellation) {
+ const remaining = expiresAt - saveReserveMs - Date.now();
+ const deadline = remaining > 0
+  ? AbortSignal.timeout(remaining)
+  : AbortSignal.abort(new DOMException('Исчерпано время серверного вызова.', 'TimeoutError'));
+ return AbortSignal.any([cancellation, deadline]);
+}
 export function resumeRun(doc,previous,version) {
  if(!['failed','cancelled'].includes(previous.status)||doc.runs.at(-1)?.id!==previous.id)throw fail('Продолжить можно только последнюю прерванную проверку.',409);
  if(!nextStage(previous))throw fail('Все этапы уже выполнены.',409);

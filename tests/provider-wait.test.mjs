@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { requestProvider, polzaWait } from '../server/providers.mjs';
-import { stageLeaseMs } from '../server/run-stages.mjs';
+import { hostedStageSignal, stageLeaseMs } from '../server/run-stages.mjs';
 import { readFile } from 'node:fs/promises';
 const connection = { provider: 'polza', model: 'test/model' };
 const frame = (text, finish, id = 'answer-1') => 'data: ' + JSON.stringify({ id, choices: [{ index: 0, delta: { content: text }, finish_reason: finish }] }) + '\n\n';
@@ -118,9 +118,29 @@ test('cancellation stops waiting without retry', async () => {
   controller.abort(new Error('cancelled'));
   await assert.rejects(pending, /cancelled/); assert.equal(calls, 1);
 });
-test('provider, stage and lease budgets leave time to persist failure', async () => {
-  const source = await readFile(new URL('../server/index.mjs', import.meta.url), 'utf8');
+test('A complete Polza DeepSeek response can arrive after four minutes by default', async t => {
+  t.mock.timers.enable({ apis:['setTimeout'] });
+  const resultPromise = requestProvider(deepSeekOnPolza, 'fake-key', 'system', {}, {
+    stream:true,
+    fetcher:async () => {
+      await new Promise(resolve => setTimeout(resolve, 245000));
+      return Response.json({choices:[{message:{content:'{"ok":true}'},finish_reason:'stop'}]});
+    },
+  });
+  const resultAssertion = assert.doesNotReject(async () => assert.equal((await resultPromise).content, '{"ok":true}'));
+  t.mock.timers.tick(245000);
+  await resultAssertion;
+});
+
+test('Hosted analysis derives its deadline from the Vercel invocation and reserves time to save', async () => {
   const config = JSON.parse(await readFile(new URL('../vercel.json', import.meta.url), 'utf8'));
-  assert.ok(source.includes('dispatchStep?250000:280000'));
-  assert.ok(polzaWait.totalMs < 250000 && 250000 < stageLeaseMs && stageLeaseMs < config.functions['api/index.mjs'].maxDuration * 1000);
+  const cancellation = new AbortController();
+  assert.equal(stageLeaseMs, config.functions['api/index.mjs'].maxDuration * 1000);
+  assert.ok(polzaWait.totalMs < stageLeaseMs);
+  assert.equal(hostedStageSignal(Date.now()+stageLeaseMs, cancellation.signal).aborted, false);
+  const expired = hostedStageSignal(Date.now()+1000, cancellation.signal);
+  assert.equal(expired.aborted, true);
+  assert.equal(expired.reason.name, 'TimeoutError');
+  cancellation.abort();
+  assert.ok(hostedStageSignal(Date.now()+stageLeaseMs, cancellation.signal).aborted);
 });
