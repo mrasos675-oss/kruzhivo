@@ -1,0 +1,93 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { pipeline } from './engine.mjs';
+import { nextStage } from './run-stages.mjs';
+import { workerChunkBytes, workerProviderMs } from './background-review.mjs';
+
+export function createReviewWorker({origin,token,request=fetch,fetcher,log=console.error}) {
+  const url=new URL('/api/internal/review-worker',origin);
+  if(url.protocol!=='https:'||url.username||url.password||typeof token!=='string'||token.length<43)
+    throw Error('Укажите HTTPS-адрес сайта и ключ обработчика.');
+
+  async function send(action,fields={},retry=true) {
+    const body=JSON.stringify({action,...fields});
+    const headers={'Content-Type':'application/json','x-kruzhivo-client':'1',Origin:url.origin,Authorization:'Bearer '+token};
+    for(let attempt=0;;attempt++){
+      try{
+        const response=await request(url,{method:'POST',headers,body,redirect:'error',signal:AbortSignal.timeout(90_000)});
+        if(response.ok)return await response.json();
+        await response.body?.cancel();
+        throw Object.assign(Error('Запрос обработчика завершился ошибкой.'),{status:response.status});
+      }catch(error){
+        if(!retry||attempt===2||(error.status&&![429,500,502,503,504].includes(error.status)))throw error;
+        await sleep(1000*(attempt+1));
+      }
+    }
+  }
+
+  async function readSnapshot(job) {
+    const buffers=[];
+    let offset=0;
+    do{
+      const data=await send('snapshot',{...job,offset});
+      const chunk=Buffer.from(data.chunk,'base64');
+      if(!chunk.length||chunk.length>workerChunkBytes||data.next!==null&&data.next!==offset+chunk.length)
+        throw Error('Получена неполная задача.');
+      buffers.push(chunk);
+      offset=data.next;
+    }while(offset!==null);
+    return JSON.parse(Buffer.concat(buffers).toString('utf8'));
+  }
+
+  async function persist(job,stage,status,patch) {
+    const update={stage,status,patch};
+    const bytes=Buffer.from(JSON.stringify(update));
+    if(bytes.length<=workerChunkBytes)return send('patch',{...job,update});
+    const checkpoint=randomUUID();
+    let count=0;
+    for(let offset=0;offset<bytes.length;offset+=workerChunkBytes){
+      const chunk=bytes.subarray(offset,offset+workerChunkBytes).toString('base64');
+      await send('fragment',{...job,checkpoint,index:count++,chunk});
+    }
+    await send('checkpoint',{...job,checkpoint,count});
+  }
+
+  async function tick(stopping) {
+    const {job}=await send('claim',{},false);
+    if(!job)return false;
+    const controller=new AbortController();
+    const signal=stopping?AbortSignal.any([controller.signal,stopping]):controller.signal;
+    let checking=false;
+    const watcher=setInterval(async()=>{
+      if(checking||signal.aborted)return;
+      checking=true;
+      try{await send('status',job,false);}
+      catch(error){if([401,403,404,409].includes(error.status))controller.abort();}
+      finally{checking=false;}
+    },30_000);
+    const diagnostics=[];
+    let success=false,timedOut=false;
+    try{
+      const {run,text,key}=await readSnapshot(job);
+      while(nextStage(run)){
+        signal.throwIfAborted();
+        await pipeline(run,text,{
+          signal,singleStage:true,wholeDocument:true,key,connection:run.connection,fetcher,providerTimeoutMs:workerProviderMs,
+          onAttempt(stage,event){
+            if(event.phase!=='text_fragment')diagnostics.push({stage,...event});
+            if(diagnostics.length>100)diagnostics.shift();
+          },
+        },(stage,status,patch)=>persist(job,stage,status,patch));
+      }
+      success=true;
+    }catch(error){
+      timedOut=error.name==='TimeoutError'||error.status===504||diagnostics.at(-1)?.code==='TIMEOUT';
+      if(!signal.aborted)log(timedOut?'КружИИво: истекло время ожидания модели.':'КружИИво: фоновая проверка прервана.');
+    }finally{
+      clearInterval(watcher);
+      await send('finish',{...job,success,timedOut,diagnostics});
+    }
+    return true;
+  }
+  return {ping:()=>send('ping',{},false),tick};
+}

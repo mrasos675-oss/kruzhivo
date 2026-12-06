@@ -49,11 +49,11 @@ function npaMetadata(input) {
   return { level, region, municipality, source, sourceUrl: url.href };
 }
 function findDoc(db, docId) { const d = db.documents.find(x => x.id === docId); if (!d) throw fail('Документ не найден.', 404); return d; }
-function locate(db, runId) { for (const d of db.documents) { const r = d.runs.find(x => x.id === runId); if (r) return { d, r, v: d.versions.find(v => v.id === r.versionId) }; } throw fail('Запуск не найден.', 404); }
+export function locate(db, runId) { for (const d of db.documents) { const r = d.runs.find(x => x.id === runId); if (r) return { d, r, v: d.versions.find(v => v.id === r.versionId) }; } throw fail('Запуск не найден.', 404); }
 function safeUrl(value) { let u; try { u = new URL(string(value, 2000, 'URL')); } catch { throw fail('Укажите корректный HTTP(S)-адрес.', 400); } if (!['https:', 'http:'].includes(u.protocol) || u.username || u.password) throw fail('Укажите HTTP(S)-адрес без пароля.', 400); return u.href; }
 async function body(req, max = 5 * 1024 * 1024) { let size = 0; const chunks = []; for await (const c of req) { size += c.length; if (size > max) throw fail('Слишком большой запрос. Повторите загрузку файла.', 413); chunks.push(c); } return Buffer.concat(chunks); }
 async function jsonBody(req) { try { const value = req.body === undefined ? JSON.parse((await body(req)).toString('utf8')) : typeof req.body === 'string' || Buffer.isBuffer(req.body) ? JSON.parse(req.body.toString()) : req.body; if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail('Ожидается объект JSON.', 400); if (Buffer.byteLength(JSON.stringify(value)) > 5 * 1024 * 1024) throw fail('Файл слишком большой.', 413); return value; } catch (e) { if (e.status) throw e; throw fail('Некорректный JSON.', 400); } }
-function finishInterrupted(run, status, message) {
+export function finishInterrupted(run, status, message) {
   run.status = status;
   run.error = message;
   run.finishedAt = now();
@@ -64,7 +64,7 @@ function finishInterrupted(run, status, message) {
 }
 const json = (res, status, data) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); };
 
-export async function createApp({ dataDir = process.env.DATA_DIR || join(root, 'data'), initialKey = process.env.LLM_API_KEY || process.env.DEEPSEEK_API_KEY || '', initialModel = process.env.LLM_MODEL || process.env.DEEPSEEK_MODEL || 'deepseek-flash', initialConnection, fetcher, store: suppliedStore, originals: suppliedOriginals, hosted = false, pilotMode = false, trainingReader = false, queueExpert = null, credentials, access, schedule, dispatchStep, origin, reviewStore, sourceLibrary, actorId = 'local-demo', account, experts = [], bootstrapState, storageInfo = null, history = null, requestStartedAt } = {}) {
+export async function createApp({ dataDir = process.env.DATA_DIR || join(root, 'data'), initialKey = process.env.LLM_API_KEY || process.env.DEEPSEEK_API_KEY || '', initialModel = process.env.LLM_MODEL || process.env.DEEPSEEK_MODEL || 'deepseek-flash', initialConnection, fetcher, store: suppliedStore, originals: suppliedOriginals, hosted = false, pilotMode = false, trainingReader = false, queueExpert = null, credentials, access, schedule, dispatchStep, origin, reviewStore, sourceLibrary, actorId = 'local-demo', account, experts = [], bootstrapState, storageInfo = null, history = null, requestStartedAt, backgroundCredential = null } = {}) {
   const store = suppliedStore || await createStore(dataDir); const originals = suppliedOriginals || await createOriginals(dataDir); let apiKey = initialKey;
   const envConnection = process.env.LLM_PROVIDER ? { provider: process.env.LLM_PROVIDER, baseUrl: process.env.LLM_BASE_URL, protocol: process.env.LLM_PROTOCOL || 'chat-completions', model: process.env.LLM_MODEL || '', jsonMode: process.env.LLM_JSON_MODE !== 'false' } : null;
   let connection = normalizeConnection(initialConnection || (!hosted && envConnection) || (initialKey ? legacyConnection(initialModel) : emptyConnection()), { allowEmptyModel: true }); const jobs = new Map();
@@ -126,6 +126,25 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
   const queuedStage = (awaitBrowser = false) => ({
     token:null, dispatchId:id(), awaitBrowser, expiresAt:Date.now()+(awaitBrowser ? stageLeaseMs : 90000),
   });
+
+  function configureExecution(run, permit) {
+    if(backgroundCredential && run.mode==='api' && run.documentTransfer?.mode!=='original') {
+      run.orchestration='background-v1';
+      run.permit=permit;
+      run.execution={token:null,expiresAt:null};
+    } else if(dispatchStep) {
+      run.orchestration='staged-v1';
+      run.permit=permit;
+      run.execution=queuedStage();
+    }
+  }
+
+  async function submitRun(run, key, permit) {
+    if(run.orchestration==='background-v1')return;
+    await saveSubmission(run.id);
+    if(history&&schedule)schedule(publishHistory(run.id));
+    launch(run.id,key,permit,run.execution?.dispatchId,true);
+  }
 
   async function start(runId, runKey, permit, dispatchId) {
     const controller = new AbortController(); jobs.set(runId, controller);
@@ -324,7 +343,12 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       if (req.method === 'GET' && p === '/api/methodology') return json(res, 200, methodology());
       if (req.method === 'GET' && p === '/api/bootstrap') {
         const db=bootstrapState||await store.read();
-        return json(res, 200, { ...db, profile:db.profile||demoProfileFor(account||{id:'local-demo',role:'official'})||undefined, sources:await availableSources(db), account:account||{id:'local-demo',role:'official',displayName:'Локальная демонстрация',local:true}, catalog: CATALOG, config: { configured: !!apiKey && !!connection.model, model: connection.model, connection, experts:account?.role==='official'?experts:[], providers: PROVIDERS, protocols: PROTOCOLS, hosted, storage:storageInfo, keyExpiresAt: null, ...(access?{shared:true,canManage:access.canManage,usingShared:access.usingShared,personalConfigured:access.personalConfigured,...(access.canManage?{personalConnection:access.personalConnection}:{})}:{}) }, sampleText: SAMPLE_TEXT });
+        const documents=db.documents.map(d=>({...d,runs:d.runs.map(r=>{
+          if(r.orchestration!=='background-v1')return r;
+          const {permit,execution,...visible}=r;
+          return {...visible,workerQueued:r.status==='running'&&execution?.token===null};
+        })}));
+        return json(res, 200, { ...db, documents, profile:db.profile||demoProfileFor(account||{id:'local-demo',role:'official'})||undefined, sources:await availableSources(db), account:account||{id:'local-demo',role:'official',displayName:'Локальная демонстрация',local:true}, catalog: CATALOG, config: { configured: !!apiKey && !!connection.model, model: connection.model, connection, experts:account?.role==='official'?experts:[], providers: PROVIDERS, protocols: PROTOCOLS, hosted, backgroundReviews:!!backgroundCredential, storage:storageInfo, keyExpiresAt: null, ...(access?{shared:true,canManage:access.canManage,usingShared:access.usingShared,personalConfigured:access.personalConfigured,...(access.canManage?{personalConnection:access.personalConnection}:{})}:{}) }, sampleText: SAMPLE_TEXT });
       }
       if(req.method==='DELETE'&&p==='/api/settings/personal'&&access){await jsonBody(req);await access.clearPersonal();return json(res,200,{ok:true});}
       if(req.method==='POST'&&p==='/api/admin/login'&&access){const b=await jsonBody(req);await access.login(b.token);return json(res,200,{ok:true});}
@@ -446,12 +470,8 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         if (transferMode === 'original') {
           if (b.documentModel && b.documentModel!==connection.model) throw fail('Подключённая модель изменилась. Проверьте её перед отправкой документа.',409);
           if (b.mode !== 'api' || !v.original) throw fail('Оригинал доступен только для проверки загруженного файла моделью.',400); const support = originalSupport(runConnection,v.original.fileName); if (!support.supported) throw fail(support.message,400); }
-        if (b.mode === 'demo') demoAnalysisCheck(v.text); const r = newRun(d, v, b.mode, sourceSnapshot, db.examples, runConnection.model); r.documentTransfer={mode:transferMode,...(transferMode==='original'?{fileName:v.original.fileName,sha256:v.original.sha256,...(v.original.pdfPages && {pageCount:v.original.pdfPages.length})}: {})}; if(transferMode==='original')r.limitations.push('Оригинал передаётся модели вместе с извлечённым текстом для сверки цитат. Цитаты, не найденные в извлечённом тексте, требуют ручной сверки.'); r.authorSnapshot=db.profile?Object.fromEntries(['fullName','organization','department','position'].map(k=>[k,db.profile[k]||''])):null; if (b.mode === 'api') { r.connection = runConnection; r.aiPolicy = policySnapshot(runConnection); r.aiPolicy.snapshotOrigin = 'captured_at_creation'; } d.runs.push(r); return r; });}catch(error){if(permit)await credentials.release(permit);throw error;}
-        const execution = dispatchStep ? queuedStage() : undefined;
-        if(execution)await store.change(db=>{const current=locate(db,r.id).r;current.orchestration='staged-v1';current.permit=permit;current.execution=execution;});
-        await saveSubmission(r.id);
-        if (history && schedule) schedule(publishHistory(r.id));
-        launch(r.id, runKey, permit, execution?.dispatchId, true);
+        if (b.mode === 'demo') demoAnalysisCheck(v.text); const r = newRun(d, v, b.mode, sourceSnapshot, db.examples, runConnection.model); r.documentTransfer={mode:transferMode,...(transferMode==='original'?{fileName:v.original.fileName,sha256:v.original.sha256,...(v.original.pdfPages && {pageCount:v.original.pdfPages.length})}: {})}; if(transferMode==='original')r.limitations.push('Оригинал передаётся модели вместе с извлечённым текстом для сверки цитат. Цитаты, не найденные в извлечённом тексте, требуют ручной сверки.'); r.authorSnapshot=db.profile?Object.fromEntries(['fullName','organization','department','position'].map(k=>[k,db.profile[k]||''])):null; if (b.mode === 'api') { r.connection = runConnection; r.aiPolicy = policySnapshot(runConnection); r.aiPolicy.snapshotOrigin = 'captured_at_creation'; } configureExecution(r,permit); d.runs.push(r); return r; },backgroundCredential);}catch(error){if(permit)await credentials.release(permit);throw error;}
+        await submitRun(r,runKey,permit);
         return json(res, 202, { id: r.id });
       }
       m = p.match(/^\/api\/runs\/([^/]+)\/status$/);
@@ -460,7 +480,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         const {permit,execution,...publicRun}=r;
         const documentProgress=r.documentProgress&&Object.fromEntries(['phase','completedParts','totalParts','processedCharacters','totalCharacters'].map(k=>[k,r.documentProgress[k]]));
         const pendingStep = r.status==='running' && execution?.token===null && execution.awaitBrowser ? execution.dispatchId : null;
-        return json(res,200,{pendingStep,analysisMode:r.analysisMode,id:r.id,status:r.status,stages:r.stages,stageTimes:r.stageTimes,documentProgress,finishedAt:r.finishedAt,error:r.error,...(r.status==='running'?{}:{run:publicRun})});
+        return json(res,200,{pendingStep,orchestration:r.orchestration,workerQueued:r.orchestration==='background-v1'&&execution?.token===null,analysisMode:r.analysisMode,id:r.id,status:r.status,stages:r.stages,stageTimes:r.stageTimes,documentProgress,finishedAt:r.finishedAt,error:r.error,...(r.status==='running'?{}:{run:publicRun})});
       }
       m = p.match(/^\/api\/runs\/([^/]+)\/(advance|resume)$/);
       if(req.method==='POST'&&m){
@@ -477,9 +497,8 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         if(previous.mode==='api'&&(!apiKey||!sameDestination(previous.connection||connection,connection)||(previous.connection?.model||previous.model)!==connection.model))throw fail('Для продолжения нужно прежнее API-подключение и модель.',409);
         const permit=previous.mode==='api'&&credentials?.reserve?await credentials.reserve():null;
         let resumed;
-        try{resumed=await store.change(db=>{const {d,r,v}=locate(db,runId);if(d.runs.some(x=>x.status==='running'))throw fail('Для документа уже идёт проверка.',409);const next=resumeRun(d,r,v);if(dispatchStep){next.orchestration='staged-v1';next.permit=permit;next.execution=queuedStage();}d.runs.push(next);return next;});}catch(error){if(permit)await credentials.release(permit);throw error;}
-        await saveSubmission(resumed.id);
-        launch(resumed.id, apiKey, permit, resumed.execution?.dispatchId, true);
+        try{resumed=await store.change(db=>{const {d,r,v}=locate(db,runId);if(d.runs.some(x=>x.status==='running'))throw fail('Для документа уже идёт проверка.',409);const next=resumeRun(d,r,v);configureExecution(next,permit);d.runs.push(next);return next;},backgroundCredential);}catch(error){if(permit)await credentials.release(permit);throw error;}
+        await submitRun(resumed,apiKey,permit);
         return json(res,202,{id:resumed.id});
       }
       m = p.match(/^\/api\/runs\/([^/]+)\/cancel$/);

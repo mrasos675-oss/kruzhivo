@@ -133,7 +133,8 @@ export function validateEdits(raw, eligible) {
 export async function completion(system, payload, options) {
   const connection = normalizeConnection(options.connection || legacyConnection(options.model));
   const polza = connection.provider === 'polza';
-  const signal = polza ? options.signal : AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(120000)]);
+  const deadline = polza ? options.providerTimeoutMs : 120000;
+  const signal = deadline ? AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(deadline)]) : options.signal;
   const { content, finishReason } = await requestProvider(connection, options.key, system, payload, {
     fetcher: options.fetcher, original: options.original, skipReasoning: options.skipReasoning,
     stream: polza, onAttempt: options.onAttempt, signal,
@@ -225,15 +226,20 @@ export async function pipeline(run, text, options, persist) {
   const prompts = policy?.prompts || PROMPTS;
   const context = { methodologicalContext: policy?.methodology || METHOD_GUIDANCE, factorChecks: policy?.factorChecks || FACTOR_CHECKS, reviewDate: run.createdAt, limitations: run.limitations };
   const fullAnalysis = { ...context, document:text, catalog:policy?.catalog || CATALOG, sources:run.sources, examples:run.examples };
-  const longText = !demo && !options.original && text.length > PART_CHARACTERS;
+  const wholeDocument = options.wholeDocument && !demo && !options.original;
+  if (wholeDocument && run.stages.analyst !== 'completed') {
+    run.analysisMode = 'whole';
+    run.documentProgress = null;
+  }
+  const longText = !wholeDocument && !demo && !options.original && text.length > PART_CHARACTERS;
   const canChoosePlan = (!run.analysisMode && !run.documentProgress) ||
     (run.resumedFrom && run.stages.analyst !== 'completed' && !run.stageTimes?.analyst?.startedAt &&
       !run.documentProgress?.analyses?.length);
   const balanced = longText && isPolzaDeepSeekFlash(connection) ? documentHalves(text) : null;
-  const halves = run.analysisMode === 'halves' || Boolean(balanced && canChoosePlan && balanced.every(part =>
+  const halves = !wholeDocument && (run.analysisMode === 'halves' || Boolean(balanced && canChoosePlan && balanced.every(part =>
     fitsInputCapacity(prompts.analyst, { ...fullAnalysis, document: part.text }) &&
     fitsInputCapacity(prompts.analyst, analysisPayload(part, balanced, true))
-  ));
+  )));
   const parts = halves ? (balanced || documentHalves(text)) : documentParts(text);
   if (halves && run.analysisMode !== 'halves') {
     run.analysisMode = 'halves';
@@ -253,7 +259,8 @@ export async function pipeline(run, text, options, persist) {
     if (pages?.length) {
       payload.documentInstruction += ' В оригинале '+pages.length+' страниц. Для каждого замечания верни page (номер физической страницы с 1), point и короткую дословную цитату. Для Аналитика верни pagesRead — массив номеров всех реально прочитанных страниц. Не включай непрочитанные страницы.';
     }
-    assertInputCapacity(prompt, payload);
+    // A worker sends the whole document, subject to the selected provider's context limit.
+    if (!wholeDocument) assertInputCapacity(prompt, payload);
     run.aiInputs.push({...stageInput(stage, payload), prompt});
     await update(stage, 'running', { aiInputs: run.aiInputs });
     const skipReasoning = prompt === summaryPrompt || (stage === 'analyst' && (halves || run.analysisMode === 'whole'));
@@ -282,7 +289,7 @@ export async function pipeline(run, text, options, persist) {
     }, segments, primaryOnly);
   }
   const step = async (stage, fn) => {
-    options.signal.throwIfAborted(); await update(stage, 'running', !demo && stage === 'analyst' ? { aiPolicy: run.aiPolicy, aiTrace: run.aiTrace, ...(large && { documentProgress: run.documentProgress }), ...(run.analysisMode && {analysisMode:run.analysisMode}) } : {});
+    options.signal.throwIfAborted(); await update(stage, 'running', !demo && stage === 'analyst' ? { aiPolicy: run.aiPolicy, aiTrace: run.aiTrace, ...((large || wholeDocument) && { documentProgress: run.documentProgress }), ...(run.analysisMode && {analysisMode:run.analysisMode}) } : {});
     const result = await fn(); options.signal.throwIfAborted(); return result;
   };
   const finishFindings = async (stage, field, output, candidates, validate, label) => {
