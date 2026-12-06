@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { documentLengthError } from '../shared/document-limits.mjs';
-import { documentParts, documentPlan, partContext, fitsInputCapacity, assertInputCapacity } from '../server/long-document.mjs';
+import { documentParts, documentHalves, documentPlan, partContext, fitsInputCapacity, assertInputCapacity } from '../server/long-document.mjs';
 import { extractDocument } from '../server/document-upload.mjs';
 import { zipFiles } from '../server/files.mjs';
 import { pipeline } from '../server/engine.mjs';
@@ -115,7 +115,7 @@ test('part summaries are preserved past the former limit and a matching historic
 });
 
 test('Oversized Polza DeepSeek inputs still use parts and omit reasoning for their overviews',async()=>{
- const text='Я'.repeat(185000),{run}=fixture(text);
+ const text='Я'.repeat(370000),{run}=fixture(text);
  const requests=[];
  const options={
   key:'test',connection:normalizeConnection({provider:'polza',model:'deepseek/deepseek-v4.1-flash-1017'}),
@@ -135,7 +135,7 @@ test('Oversized Polza DeepSeek inputs still use parts and omit reasoning for the
  assert.equal(run.stages.analyst,'completed');
 });
 
-test('A fitting Polza DeepSeek document is analyzed whole on either start or resume before analysis',async()=>{
+test('Polza DeepSeek analyzes exactly two halves on start or resume before either half was saved',async()=>{
  const text='Я'.repeat(156587),{d,v,run}=fixture(text);
  run.documentProgress=documentPlan(text);
  run.documentProgress.summaries=Array.from({length:4},(_,i)=>({part:i+1,summary:'Ранее сохранённый обзор'}));
@@ -145,27 +145,30 @@ test('A fitting Polza DeepSeek document is analyzed whole on either start or res
  const failedWhole = { ...fixture(text).run, status:'failed', analysisMode:'whole', stages:{analyst:'failed',reviewer:'not_started',editor:'not_started'} };
  const resumedFromWhole = resumeRun({ ...d, runs:[failedWhole] },failedWhole,v);
  for(const candidate of [fixture(text).run,resumedFromOverview,resumedFromWhole]){
-  let calls=0;
-  let persisted;
+  const inputs=[];
   const options={
    singleStage:true,key:'test',connection:normalizeConnection({provider:'polza',model:'deepseek/deepseek-v4.1-flash-1017'}),
    signal:AbortSignal.timeout(10000),fetcher:async(_url,opts)=>{
-    calls++;
     const body=JSON.parse(opts.body);
     assert.deepEqual(body.reasoning,{enabled:false});
     assert.equal(body.stream,false);
     const payload=JSON.parse(body.messages.at(-1).content);
-    assert.equal(payload.document,text);
     assert.equal(payload.task,undefined);
-    assert.equal(payload.documentOverview,undefined);
+    assert.ok(payload.document.length < 81_000);
+    inputs.push(payload.primaryPart);
     return response(emptyAnalysis());
    },
   };
-  await pipeline(candidate,text,options,async(_stage,_status,patch)=>{if(patch.analysisMode)persisted=patch;});
-  assert.equal(calls,1);
-  assert.equal(candidate.analysisMode,'whole');
+  await pipeline(candidate,text,options,async()=>{});
+  assert.equal(candidate.analysisMode,'halves');
+  assert.equal(candidate.documentProgress.analyses.length,1);
+  assert.equal(candidate.stages.analyst,'running');
+  assert.equal(inputs.length,1);
+  await pipeline(candidate,text,options,async()=>{});
   assert.equal(candidate.stages.analyst,'completed');
-  assert.equal(persisted.documentProgress,null);
+  assert.equal(candidate.documentProgress.phase,'complete');
+  assert.equal(candidate.documentProgress.processedCharacters,text.length);
+  assert.deepEqual(inputs,documentHalves(text).map(part=>({index:part.index+1,start:part.start,end:part.end})));
  }
  assert.equal(run.documentProgress.summaries.length,4);
 });

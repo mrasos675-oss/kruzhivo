@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { newRun,version } from '../server/store.mjs';
 import { pipeline } from '../server/engine.mjs';
-import { SAMPLE_TEXT,demoAnalysis } from '../server/catalog.mjs';
+import { CATALOG,SAMPLE_TEXT,demoAnalysis } from '../server/catalog.mjs';
 import { resumeRun,nextStage } from '../server/run-stages.mjs';
 import { createRunDispatcher } from '../server/run-dispatch.mjs';
 import { createHostedHandler } from '../api/index.mjs';
@@ -90,6 +90,93 @@ test('Each agent starts on a separate request; failure or stale requests preserv
  assert.equal(calls,3);
  const saved=JSON.stringify(failed);failEditor=false;const resumed=await post('runs/'+failed.id+'/resume');for(let i=0;i<pending.length;i++)await pending[i];
  const runs=(await store.read()).documents.find(d=>d.id===doc.id).runs;assert.equal(JSON.stringify(runs.find(r=>r.id===failed.id)),saved);assert.equal(runs.at(-1).id,resumed.id);assert.equal(runs.at(-1).status,'completed');assert.equal(calls,4);assert.equal(runs.at(-1).resumedFrom,failed.id);
+ }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
+
+test('A two-half check uses a fresh invocation for each request and resumes the unsaved half',async()=>{
+ const master=randomBytes(32).toString('base64url'),session=newSession(master),memory=storage();
+ const store=createCloudStore(session.id,master,memory);
+ await store.initialize();
+ const model='deepseek/deepseek-v4.1-flash-1017';
+ await store.setCredential('test-key',model,{provider:'polza',model});
+ const quotes=['Срок определяет комиссия.','Решение принимает руководитель.'];
+ const text=quotes.map(quote=>quote+'\n'+'Я'.repeat(78_260)).join('\n');
+ const document={id:'two-halves',name:'Тестовый документ',versions:[version(text)],runs:[]};
+ await store.change(db=>db.documents.push(document));
+ const calls=[],pending=[],dispatchIds=new Set();
+ let failSecond=true,origin,base;
+ const fetcher=async(_url,options)=>{
+  const body=JSON.parse(options.body),input=JSON.parse(body.messages[1].content);
+  const half=input.partIndexes[0],quote=quotes[half],finding=input.findings?.[0];
+  const stage=input.catalog?'analyst':finding.review?'editor':'reviewer';
+  calls.push([stage,half]);
+  assert.deepEqual(input.partIndexes,[half]);
+  assert.ok(input.document.includes(quote));
+  assert.ok(input.document.length < 81_000);
+  if(stage!=='analyst')assert.deepEqual(input.findings.map(item=>item.quote),[quote]);
+  let result;
+  if(stage==='analyst'){
+   assert.deepEqual(body.reasoning,{enabled:false});
+   if(half===1&&failSecond)throw Error('simulated interruption');
+   const factor=CATALOG.factors[half].id;
+   result={findings:[{factorId:factor,point:String(half+1),quote,explanation:'Требуется проверка.',basis:[]}],
+    coverage:CATALOG.factors.map(f=>({factorId:f.id,status:f.id===factor?'finding':'none',note:'Проверено'})),limitations:[]};
+  }else if(stage==='reviewer'){
+   result={reviews:[{findingId:finding.id,verdict:'insufficient',explanation:'Требуется сверка.',counterarguments:[],
+    evidence:[quote],checks:{context:'Текст',exception:'Текст',applicability:'Текст',freshness:'Текст'},doubts:[]}]};
+  }else{
+   result={edits:[{findingId:finding.id,explanation:'Требуется сверка.',proposal:null,meaning:'uncertain',meaningExplanation:'Требуется сверка.'}]};
+  }
+  return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(result)}}]});
+ };
+ const headers=()=>({'Content-Type':'application/json','x-kruzhivo-client':'1',Origin:origin,Cookie:session.cookie.split(';')[0]});
+ const post=async(path,body={})=>{
+  const response=await fetch(base+'/api/'+path,{method:'POST',headers:headers(),body:JSON.stringify(body)});
+  const data=await response.json();
+  assert.equal(response.status,202,JSON.stringify(data));
+  return data;
+ };
+ const advance=async (id,dispatchId)=>{
+  assert.ok(dispatchId);
+  assert.ok(!dispatchIds.has(dispatchId));
+  dispatchIds.add(dispatchId);
+  return post('runs/'+id+'/advance',{dispatchId});
+ };
+ const flush=async()=>{for(const job of pending)await job;pending.length=0;};
+ const saved=async()=> (await store.read()).documents.find(d=>d.id===document.id).runs.at(-1);
+ const status=async id=>await (await fetch(base+'/api/runs/'+id+'/status',{headers:headers()})).json();
+ const server=http.createServer((req,res)=>createHostedHandler({getMaster:()=>master,getAdminToken:()=>null,
+  authRequired:false,storage:memory,fetcher,getDispatcher:()=>advance,schedule:promise=>pending.push(promise)})(req,res));
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ base='http://127.0.0.1:'+server.address().port;origin=base.replace('http:','https:');
+ try{
+  const first=await post('documents/'+document.id+'/runs',{versionId:document.versions[0].id,mode:'api'});
+  await flush();
+  assert.deepEqual(calls,[['analyst',0]]);
+  assert.equal((await saved()).documentProgress.analyses.length,1);
+  await advance(first.id,(await status(first.id)).pendingStep);
+  await flush();
+  const failed=await saved();
+  assert.equal(failed.status,'failed');
+  assert.equal(failed.documentProgress.analyses.length,1);
+  assert.deepEqual(calls.at(-1),['analyst',1]);
+  failSecond=false;
+  const resumed=await post('runs/'+first.id+'/resume');
+  await flush();
+  assert.deepEqual(calls,[['analyst',0],['analyst',1],['analyst',1]]);
+  assert.equal((await saved()).stages.analyst,'completed');
+  for(const [stage,half] of [['reviewer',0],['reviewer',1],['editor',0],['editor',1]]){
+   const count=calls.length;
+   await advance(resumed.id,(await status(resumed.id)).pendingStep);
+   await flush();
+   assert.deepEqual(calls.slice(count),[[stage,half]]);
+  }
+  const done=await saved();
+  assert.equal(done.status,'completed');
+  assert.equal(done.documentProgress.processedCharacters,text.length);
+  assert.deepEqual(done.findings.map(f=>f.quote),quotes);
+  assert.ok(done.findings.every(f=>f.review&&f.editor));
+  assert.equal(dispatchIds.size,7);
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
 

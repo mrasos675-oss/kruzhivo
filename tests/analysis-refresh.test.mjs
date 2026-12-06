@@ -50,4 +50,5 @@ test('Historical part counts stay out of the check screens',()=>{
  const previous={status:'failed',documentProgress:{phase:'summary',completedParts:4,totalParts:5,processedCharacters:128000,totalCharacters:156587}};
  assert.equal(context.documentProgress(previous),'<p role="status">Подготовка документа к анализу.</p>');
  assert.match(context.documentProgress({analysisMode:'whole'}),/одним запросом/);
+ assert.match(context.documentProgress({analysisMode:'halves',documentProgress:{phase:'analysis',completedParts:1}}),/Первая половина сохранена/);
 });

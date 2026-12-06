@@ -14,9 +14,20 @@ export function documentParts(text) {
   }
   return parts;
 }
-export function documentPlan(text) {
+export function documentHalves(text) {
+  const midpoint = Math.floor(text.length / 2);
+  const boundary = text.indexOf('\n', Math.max(0, midpoint - 500));
+  let split = boundary >= 0 && boundary < midpoint + 500 ? boundary + 1 : midpoint;
+  if (/[\uD800-\uDBFF]/u.test(text[split - 1])) split--;
+  return [
+    { index: 0, start: 0, end: split, text: text.slice(0, split) },
+    { index: 1, start: split, end: text.length, text: text.slice(split) },
+  ];
+}
+
+export function documentPlan(text, parts = documentParts(text)) {
   return { hash: createHash('sha256').update(text).digest('hex'), totalCharacters: text.length,
-    totalParts: documentParts(text).length, summaries: [], analyses: [], phase: 'summary', completedParts: 0, processedCharacters: 0 };
+    totalParts: parts.length, summaries: [], analyses: [], phase: 'summary', completedParts: 0, processedCharacters: 0 };
 }
 export function partContext(text, parts, indexes, fits) {
   const graph = buildProvisionGraph(text);

@@ -267,12 +267,10 @@ function errorPage(x) {
  const saved=stages.slice(0,Math.max(0,index)).filter(([key])=>x.r.stages[key]==='completed').map(([,name])=>name);
  const action=index<=0?'Повторить анализ':`Продолжить с ${stages[index][1]}`;
  const savedProgress=x.r.documentProgress?.completedParts>0;
- const canCheckWhole=x.r.documentProgress?.phase==='summary'&&x.r.connection?.provider==='polza'&&x.r.connection?.model==='deepseek/deepseek-v4.1-flash-1017';
- const requests=x.r.mode==='demo'?'Учебный режим проходит без обращений к ИИ.'
-  :canCheckWhole?'Если документ помещается вместе с методикой и источниками, «Аналитик» получит весь текст одним запросом.'
-  :'Запросы к ИИ потребуются для незавершённых этапов.';
+ const requests=x.r.mode==='demo'?'Учебный режим проходит без обращений к ИИ.':'Запросы к ИИ потребуются для незавершённых этапов.';
  const continuation=saved.length?'Используются сохранённые результаты '+saved.join(' и ')+'.'
-   :canCheckWhole?'Готовые обзоры сохранены.':savedProgress?'Сохранённые результаты будут использованы при продолжении.':'Этап анализа будет продолжен.';
+   :x.r.documentProgress?.phase==='summary'?'Подготовительные обзоры сохранены в истории.'
+   :savedProgress?'Сохранённые результаты будут использованы при продолжении.':'Этап анализа будет продолжен.';
  return shell(`${head('Проверка не завершена',meta(x))}<div class="stack">${notice('Ошибка',runErrorText(x.r),'error')}${documentProgress(x.r)}${notice('Продолжение проверки',`${continuation} ${requests} Прежняя попытка и решения специалиста остаются в истории.`)}${notice('Новая проверка с начала',`Все этапы будут выполнены заново, без использования результатов прежней попытки. ${x.r.mode==='demo'?'На следующем экране можно выбрать учебный режим или проверку моделью.':'При проверке моделью будут отправлены новые запросы к ИИ.'} Прежняя история и решения специалиста сохраняются.`)}<div class="actions">${index>=0&&x.d.runs.at(-1)?.id===x.r.id?B('resume-run',action,'primary',`data-run="${x.r.id}"`):''}${A(`#rerun/${x.d.id}/${x.v.id}`,'Новая проверка с начала')}${A('#documents','К документам')}${A(`#report/${x.r.id}`,'Отчёт')}${A(`#run-details/${x.r.id}`,'Состав и ход проверки')}</div></div>`,'documents','Проверка не завершена');
 }
 function findingReviewSummaryHtml(finding) {
@@ -843,6 +841,10 @@ document.addEventListener('change',event=>{const form=event.target.closest('#exp
 function documentProgress(r) {
  const p=r.documentProgress;
  if(!p)return r.analysisMode==='whole' ? '<p class="muted">Анализ всего текста одним запросом.</p>' : '';
+ if(r.analysisMode==='halves'&&p.phase==='analysis'){
+  const message=p.completedParts?'Первая половина сохранена. Следующий запрос проверяет вторую половину.':'Анализ первой половины документа.';
+  return `<p role="status">${message}</p>`;
+ }
  const phase={summary:'Подготовка документа к анализу',analysis:'Анализ документа',complete:'Анализ документа завершён'}[p.phase];
  return phase ? `<p role="status">${phase}.</p>` : '';
 }
