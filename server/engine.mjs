@@ -55,7 +55,10 @@ export function validateAnalysis(raw, text, sources, pages) {
     if (!allowed.has(c.factorId) || !['finding', 'none', 'limited'].includes(c.status)) throw fail('Неполный каталог проверки.', 502);
     const has = findings.some(f => f.factorId === c.factorId);
     if (rejectedFactors.has(c.factorId)) return { factorId: c.factorId, status: has ? 'finding' : 'limited', note: 'Одно или несколько замечаний требуют ручной сверки: цитата Аналитика не найдена в документе.' };
-    if ((c.status === 'finding') !== has) throw fail('Охват факторов не соответствует находкам.', 502);
+    if (has && c.status !== 'finding')
+      return { factorId: c.factorId, status: 'finding', note: 'Получено замечание с цитатой, которая совпадает с текстом документа.' };
+    if (!has && c.status === 'finding')
+      return { factorId: c.factorId, status: 'limited', note: 'Модель отметила фактор, но не предоставила замечание с подтверждённой цитатой.' };
     return { factorId: c.factorId, status: c.status === 'none' && !sources.length ? 'limited' : c.status, note: str(c.note) };
   });
   const limitations = strings(raw.limitations || []);
@@ -176,6 +179,36 @@ function collectStageRows(raw, requested, validate) {
       return [];
     }
   });
+}
+
+function savedFullAnalysis(run, prompt, payload, connection) {
+  if (!run.resumedFrom) return null;
+  // A continuation gets a new timestamp. The original request keeps its
+  // review date and is reusable only with the same text, prompts and sources.
+  for (const input of run.aiInputs.toReversed()) {
+    if (input.stage !== 'analyst' || input.prompt !== prompt || input.payload?.document !== payload.document ||
+        typeof input.payload.reviewDate !== 'string') continue;
+    const requestHash = digest({ system: prompt, payload: input.payload, connection });
+    const expectedHash = digest({ system: prompt, payload: { ...payload, reviewDate: input.payload.reviewDate }, connection });
+    if (requestHash !== expectedHash) continue;
+    const reply = run.aiTrace.findLast(row => row.stage === 'analyst' && row.requestHash === requestHash &&
+      row.promptVersion === run.aiPolicy.version && row.finishReason === 'stop');
+    if (typeof reply?.response !== 'string') continue;
+    try {
+      return parseModelJson(reply.response);
+    } catch { /* An incomplete response cannot be reused. */ }
+  }
+  return null;
+}
+
+function unavailableStageResult(field, findingId) {
+  const explanation = 'Ответ модели не содержит пригодного результата для этого замечания. Требуется ручная сверка.';
+  if (field === 'review') {
+    return { findingId, verdict: 'insufficient', needsManualReview: true, explanation,
+      counterarguments: [], evidence: [], sourceEvidence: [], checks: {}, doubts: [] };
+  }
+  return { findingId, status: 'skipped', explanation, reason: explanation, proposal: '',
+    meaning: 'uncertain', meaningExplanation: explanation };
 }
 
 function savedStageRows(run, stage, field) {
@@ -306,6 +339,15 @@ export async function pipeline(run, text, options, persist) {
       await update(stage, 'running', { findings });
     };
     await accept(savedStageRows(run, stage, output), remaining());
+    if (wholeDocument) {
+      const requested = remaining();
+      if (requested.length) {
+        const response = await call(stage, { ...context, findings: requested, sources: run.sources, document: text });
+        await accept(response?.[output], requested);
+      }
+      for (const finding of remaining()) results.set(finding.id, unavailableStageResult(field, finding.id));
+      return [...results.values()];
+    }
     const maxAttempts = halves && options.singleStage ? 1 : 2;
     for (let attempt = 0; attempt < maxAttempts && remaining().length; attempt++) {
       while (remaining().length) {
@@ -377,6 +419,9 @@ export async function pipeline(run, text, options, persist) {
   if(run.stages.analyst!=='completed'){
   const analysis = await step('analyst', async () => {
     if (demo) { const a = demoAnalysis(text); return { ...a, findings: a.findings.map(f => ({ ...f, decision: decision() })) }; }
+    const saved = wholeDocument ? savedFullAnalysis(run, prompts.analyst, fullAnalysis, connection) : null;
+    if (saved) return validateAnalysis(saved, text, run.sources);
+    if (run.reuseAnalystOnly) throw fail('Сохранённый ответ Аналитика не удалось сопоставить с исходным запросом.', 409);
     if (large) return analyseParts();
     return validateAnalysis(await call('analyst', fullAnalysis), text, run.sources, pages);
   });
@@ -397,14 +442,14 @@ export async function pipeline(run, text, options, persist) {
   if(options.singleStage)return run;
   }
   if(['completed','skipped'].includes(run.stages.editor))return run;
-  const eligible = run.findings.filter(f => !f.review.evidenceRejected && (demo ? f.review.verdict === 'supported' : f.review.verdict !== 'contested'));
+  const eligible = run.findings.filter(f => !f.review.evidenceRejected && !f.review.needsManualReview && (demo ? f.review.verdict === 'supported' : f.review.verdict !== 'contested'));
   const edits = eligible.length ? await step('editor', async () => demo ? demoEdit(run.findings).map(e => ({ ...e, status: 'prepared' })) : finishFindings('editor', 'editor', 'edits', eligible, validateEdits, 'Редактор')) : [];
   if (!edits) return run;
   run.findings = run.findings.map(f => ({
     ...f,
     editor: edits.find(e => e.findingId === f.id) || {
       status: 'skipped',
-      reason: f.review.evidenceRejected ? unverifiedReviewEvidence : 'Перепроверка выявила возражение к замечанию.'
+      reason: f.review.needsManualReview ? f.review.explanation : f.review.evidenceRejected ? unverifiedReviewEvidence : 'Перепроверка выявила возражение к замечанию.'
     }
   }));
   await update('editor', eligible.length ? 'completed' : 'skipped', { findings: run.findings });
