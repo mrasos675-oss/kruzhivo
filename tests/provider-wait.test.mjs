@@ -79,6 +79,39 @@ test('mixed response IDs and early end markers do not produce a conclusion', asy
   const result = await call({ fetcher: stream([[0, frame('{}') + 'data: [DONE]\n\n']]) });
   assert.notEqual(result.finishReason, 'stop');
 });
+const deepSeekOnPolza = { provider:'polza', model:'deepseek/deepseek-v4.1-flash-1017' };
+
+test('Polza DeepSeek waits for complete JSON beyond the stream deadlines', async () => {
+  const events = [];
+  let calls = 0;
+  const response = { id:'gen_test_complete', choices:[{message:{content:'{"ok":true}'},finish_reason:'stop'}] };
+  const fetcher = async (_url, request) => {
+    calls++;
+    assert.equal(JSON.parse(request.body).stream, false);
+    await new Promise(resolve => setTimeout(resolve, 70));
+    return Response.json(response);
+  };
+  const result = await requestProvider(deepSeekOnPolza, 'fake-key', 'system', {}, {
+    stream:true, fetcher, onAttempt:event => events.push(event),
+    waitLimits:{ firstTextMs:20, idleMs:25, totalMs:1000 },
+  });
+  assert.equal(result.content, '{"ok":true}');
+  assert.equal(result.finishReason, 'stop');
+  assert.equal(calls, 1);
+  assert.ok(events.some(e => e.phase==='transfer_completed' && e.providerRequestId==='gen_test_complete'));
+});
+
+test('Complete-response mode observes the total deadline and never resends after a gateway timeout', async () => {
+  let calls = 0;
+  const run = fetcher => requestProvider(deepSeekOnPolza, 'fake-key', 'system', {}, {
+    stream:true, waitLimits:{ totalMs:30 }, fetcher:(...args) => { calls++; return fetcher(...args); },
+  });
+  await assert.rejects(run(() => new Promise(()=>{})), /Превышено общее время/);
+  assert.equal(calls, 1);
+  await assert.rejects(run(async () => new Response('', {status:504})), /API временно недоступен/);
+  assert.equal(calls, 2);
+});
+
 test('cancellation stops waiting without retry', async () => {
   const controller = new AbortController(); let calls = 0;
   const pending = call({ signal: controller.signal, fetcher: () => { calls++; return new Promise(() => {}); } });

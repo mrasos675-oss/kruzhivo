@@ -69,6 +69,10 @@ export function guardedLookup(hostname, options, callback, lookup = dnsLookup) {
   });
 }
 const dispatcher = new Agent({ connect: { lookup: guardedLookup } });
+function polzaCompleteResponse(connection) {
+  return connection.provider === 'polza' && connection.model === 'deepseek/deepseek-v4.1-flash-1017';
+}
+
 export function providerRequest(connection, key, system, payload, { stream = false, original, quickSummary = false } = {}) {
   const c = normalizeConnection(connection), headers = { 'Content-Type': 'application/json' }, message = JSON.stringify(payload);
   let url, body;
@@ -85,10 +89,10 @@ export function providerRequest(connection, key, system, payload, { stream = fal
     body = { model: c.model, instructions: system, input: message, store: false, stream: false, ...(c.jsonMode ? { text: { format: { type: 'json_object' } } } : {}) };
   } else {
     url = c.baseUrl + '/chat/completions'; headers.Authorization = `Bearer ${key}`;
-    body = { model: c.model, messages: [{ role: 'system', content: system }, { role: 'user', content: message }], stream: c.provider === 'polza' && stream, ...(c.jsonMode ? { response_format: { type: 'json_object' } } : {}) };
+    body = { model: c.model, messages: [{ role: 'system', content: system }, { role: 'user', content: message }], stream: c.provider === 'polza' && stream && !polzaCompleteResponse(c), ...(c.jsonMode ? { response_format: { type: 'json_object' } } : {}) };
     // Provider-specific parameters must never spill into other compatible APIs.
     if (c.provider === 'deepseek') body.thinking = { type: 'disabled' };
-    if (quickSummary && c.provider === 'polza' && c.model === 'deepseek/deepseek-v4.1-flash-1017') {
+    if (quickSummary && polzaCompleteResponse(c)) {
       body.reasoning = { enabled: false };
     }
   }
@@ -197,21 +201,23 @@ function networkCode(error, signal) {
 
 // Metadata and keepalives never extend the shared deadline.
 export const polzaWait = Object.freeze({ firstTextMs: 165000, idleMs: 45000, totalMs: 240000 });
-export async function requestProvider(connection, key, system, payload, options = {}) {
+export async function requestProvider(input, key, system, payload, options = {}) {
+  const connection = normalizeConnection(input);
   if (connection.provider !== 'polza') return performRequest(connection, key, system, payload, options);
   const limits = { ...polzaWait, ...options.waitLimits };
   const controller = new AbortController();
   const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+  const streaming = options.stream && !polzaCompleteResponse(connection);
   let phaseTimer, totalTimer, listener;
   const expire = (code, message) => {
-    options.onAttempt?.({ phase: 'stream_timeout', code, at: new Date().toISOString() });
+    options.onAttempt?.({ phase: streaming ? 'stream_timeout' : 'response_timeout', code, at: new Date().toISOString() });
     controller.abort(fail(message, 504));
   };
   const arm = (ms, code, message) => {
     clearTimeout(phaseTimer);
     phaseTimer = setTimeout(() => expire(code, message), ms);
   };
-  arm(limits.firstTextMs, 'FIRST_FRAGMENT_TIMEOUT', 'Не получен первый текст или фрагмент рассуждения ИИ вовремя.');
+  if (streaming) arm(limits.firstTextMs, 'FIRST_FRAGMENT_TIMEOUT', 'Не получен первый текст или фрагмент рассуждения ИИ вовремя.');
   totalTimer = setTimeout(() => expire('TOTAL_TIMEOUT', 'Превышено общее время запроса ИИ.'), limits.totalMs);
   try {
     signal.throwIfAborted();
@@ -260,7 +266,8 @@ async function performRequest(connection, key, system, payload, { fetcher, signa
     return response;
   };
   let response = await send();
-  if (c.provider === 'polza' && (!response || [408, 429, 500, 502, 503, 504].includes(response.status))) {
+  // A gateway failure can leave a paid generation running. Send this model once.
+  if (c.provider === 'polza' && !polzaCompleteResponse(c) && (!response || [408, 429, 500, 502, 503, 504].includes(response.status))) {
     const retryAfter = response?.headers?.get('retry-after');
     const wait = retryAfter ? /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now() : 1000;
     if (!(wait > 10000)) {
@@ -281,5 +288,6 @@ async function performRequest(connection, key, system, payload, { fetcher, signa
   }
   const data = await responseJson(response);
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw fail('Провайдер вернул некорректную структуру ответа.', 502);
+  if (polzaCompleteResponse(c)) report({ phase:'transfer_completed', providerRequestId:data.id });
   return { ...providerResult(c.protocol, data), connection: c };
 }
