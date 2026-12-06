@@ -8,6 +8,8 @@ import { pipeline } from '../server/engine.mjs';
 import { CATALOG } from '../server/catalog.mjs';
 import { newRun, version } from '../server/store.mjs';
 import { resumeRun } from '../server/run-stages.mjs';
+import { digest } from '../server/transparency.mjs';
+import { normalizeConnection, legacyConnection } from '../server/providers.mjs';
 
 for (const length of [80001,1000000,1000001]) test(`text and DOCX boundary ${length}, no truncation`,async()=>{
  const text='Я'.repeat(length);
@@ -70,4 +72,47 @@ test('large-document review and edit checkpoint one finding at a time after a co
   assert.equal(calls-before,1);run=structuredClone(stored);
  }
  assert.equal(run.findings.length,2);assert(run.findings.every(f=>f.review&&f.editor));assert.equal(run.stages.editor,'completed');assert.equal(calls,10);
+});
+
+test('part summaries are preserved past the former limit and a matching historical reply resumes without a provider call',async()=>{
+ const text='А'.repeat(32001), {v,d,run}=fixture(text);
+ const summary='я'.repeat(7999)+'я', connection=normalizeConnection(legacyConnection('deepseek-flash'));
+ let calls=0;
+ const options={singleStage:true,key:'test',connection,signal:AbortSignal.timeout(10000),fetcher:async()=>{
+  calls++;return response({summary});
+ }};
+ const persist=async()=>{};
+ await pipeline(run,text,options,persist);
+ assert.equal(run.documentProgress.summaries[0].summary,summary);
+ const input=run.aiInputs[0];
+ assert.doesNotMatch(input.payload.task,/1500/);
+ input.payload.task=input.payload.task.replace('Верни краткий фактический обзор в JSON {summary:string}.','Верни JSON {summary:string}, не более 1500 символов.');
+ run.aiTrace[0].requestHash=digest({system:input.prompt,payload:input.payload,connection});
+ delete run.documentProgress;
+ run.status='failed';
+ const resumed=resumeRun(d,run,v);
+ await pipeline(resumed,text,options,persist);
+ assert.equal(calls,1);
+ assert.equal(resumed.documentProgress.summaries[0].summary,summary);
+ await pipeline(resumed,text,options,persist);
+ assert.equal(calls,2);
+ const mismatched=resumeRun(d,run,v);
+ mismatched.aiTrace[0].requestHash='different';
+ await pipeline(mismatched,text,options,persist);
+ assert.equal(calls,3);
+});
+
+test('missing or blank summaries never advance the overview, regardless of length',async()=>{
+ for(const value of [null,{},' '.repeat(2000)]){
+  const text='я'.repeat(32001),{run}=fixture(text);
+  await assert.rejects(pipeline(run,text,{singleStage:true,key:'test',model:'deepseek-flash',signal:AbortSignal.timeout(10000),fetcher:async()=>response({summary:value})},async()=>{}),/отсутствует текст обзора/);
+  assert.equal(run.documentProgress.summaries.length,0);
+ }
+});
+
+test('connected consecutive parts preserve boundary quotes without duplicated margins',()=>{
+ const text='Я'.repeat(31999)+'АБ'+'Ю'.repeat(31999), parts=documentParts(text);
+ const context=partContext(text,parts,[0,1]);
+ assert.equal(context.document.split(']\n')[1],text);
+ assert.deepEqual(context.partIndexes,[0,1]);
 });

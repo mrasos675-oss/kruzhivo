@@ -39,7 +39,19 @@ export function partContext(text, parts, indexes) {
     }
   }
   const ordered = [...selected].sort((a,b) => a-b);
-  return { document: ordered.map(i => `\n[Часть ${i+1}, символы ${parts[i].start+1}–${parts[i].end}]\n` + text.slice(Math.max(0, parts[i].start-1000), Math.min(text.length, parts[i].end+1000))).join('\n'), partIndexes: ordered,
+  const ranges = [];
+  for (const index of ordered) {
+    const last = ranges.at(-1);
+    if (last && last.to + 1 === index) last.to = index;
+    else ranges.push({from:index,to:index});
+  }
+  const document = ranges.map(({from,to}) => {
+    const start = Math.max(0,parts[from].start-1000);
+    const end = Math.min(text.length,parts[to].end+1000);
+    const label = from === to ? `Часть ${from+1}` : `Части ${from+1}–${to+1}`;
+    return `\n[${label}, символы ${start+1}–${end}]\n` + text.slice(start,end);
+  }).join('\n');
+  return { document, partIndexes: ordered,
     unresolvedReferences: graph.unresolved.filter(r => nodes.has(r.from)) };
 }
 export function assertInputCapacity(system, payload) {
