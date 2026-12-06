@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { documentLengthError } from '../shared/document-limits.mjs';
-import { documentParts, partContext, fitsInputCapacity, assertInputCapacity } from '../server/long-document.mjs';
+import { documentParts, documentPlan, partContext, fitsInputCapacity, assertInputCapacity } from '../server/long-document.mjs';
 import { extractDocument } from '../server/document-upload.mjs';
 import { zipFiles } from '../server/files.mjs';
 import { pipeline } from '../server/engine.mjs';
@@ -114,8 +114,8 @@ test('part summaries are preserved past the former limit and a matching historic
  assert.equal(calls,3);
 });
 
-test('Polza DeepSeek uses direct answers for overviews and its normal settings for analysis',async()=>{
- const text='Я'.repeat(32001),{run}=fixture(text);
+test('Oversized Polza DeepSeek inputs still use parts and omit reasoning for their overviews',async()=>{
+ const text='Я'.repeat(185000),{run}=fixture(text);
  const requests=[];
  const options={
   key:'test',connection:normalizeConnection({provider:'polza',model:'deepseek/deepseek-v4.1-flash-1017'}),
@@ -127,11 +127,43 @@ test('Polza DeepSeek uses direct answers for overviews and its normal settings f
   },
  };
  await pipeline(run,text,options,async()=>{});
- assert.deepEqual(requests.map(r=>r.reasoning),[{enabled:false},{enabled:false},undefined,undefined]);
+  const parts=documentParts(text).length;
+ assert.deepEqual(requests.map(r=>r.reasoning),[
+   ...Array.from({length:parts},()=>({enabled:false})), ...Array(parts).fill(undefined),
+ ]);
  assert.ok(requests.every(r=>r.summary===!!r.reasoning && r.stream===false));
  assert.equal(run.stages.analyst,'completed');
 });
 
+test('A fitting Polza DeepSeek document is analyzed whole on either start or resume before analysis',async()=>{
+ const text='Я'.repeat(156587),{d,v,run}=fixture(text);
+ run.documentProgress=documentPlan(text);
+ run.documentProgress.summaries=Array.from({length:4},(_,i)=>({part:i+1,summary:'Ранее сохранённый обзор'}));
+ run.documentProgress.completedParts=4;
+ run.status='failed';
+ for(const candidate of [fixture(text).run,resumeRun(d,run,v)]){
+  let calls=0;
+  let persisted;
+  const options={
+   singleStage:true,key:'test',connection:normalizeConnection({provider:'polza',model:'deepseek/deepseek-v4.1-flash-1017'}),
+   signal:AbortSignal.timeout(10000),fetcher:async(_url,opts)=>{
+    calls++;
+    const body=JSON.parse(opts.body);
+    const payload=JSON.parse(body.messages.at(-1).content);
+    assert.equal(payload.document,text);
+    assert.equal(payload.task,undefined);
+    assert.equal(payload.documentOverview,undefined);
+    return response(emptyAnalysis());
+   },
+  };
+  await pipeline(candidate,text,options,async(_stage,_status,patch)=>{if(patch.analysisMode)persisted=patch;});
+  assert.equal(calls,1);
+  assert.equal(candidate.analysisMode,'whole');
+  assert.equal(candidate.stages.analyst,'completed');
+  assert.equal(persisted.documentProgress,null);
+ }
+ assert.equal(run.documentProgress.summaries.length,4);
+});
 test('missing or blank summaries never advance the overview, regardless of length',async()=>{
  for(const value of [null,{},' '.repeat(2000)]){
   const text='я'.repeat(32001),{run}=fixture(text);

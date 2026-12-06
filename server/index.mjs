@@ -123,7 +123,9 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
     } catch { console.error('kruzhivo: could not prepare GitHub result'); }
   }
 
-  const queuedStage = () => ({ token:null, dispatchId:id(), expiresAt:Date.now()+90000 });
+  const queuedStage = (awaitBrowser = false) => ({
+    token:null, dispatchId:id(), awaitBrowser, expiresAt:Date.now()+(awaitBrowser ? stageLeaseMs : 90000),
+  });
 
   async function start(runId, runKey, permit, dispatchId) {
     const controller = new AbortController(); jobs.set(runId, controller);
@@ -195,13 +197,12 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       }, update);
       await store.change(db => { locate(db, runId).r.providerDiagnostics = diagnostics; });
       if(dispatchStep&&nextStage(r)){
-        nextExecution = queuedStage();
+        nextExecution = queuedStage(true);
         await store.change(db=>{
           const current=locate(db,runId).r;
           if(current.status!=='running'||current.execution?.token!==lease)throw fail('Запуск остановлен.',409);
           current.execution=nextExecution;
         });
-        await dispatchStep(runId,nextExecution.dispatchId);
         pending=true;
         return;
       }
@@ -249,10 +250,17 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       if (newInvocation && dispatchStep) {
         try {
           await dispatchStep(runId,dispatchId);
-          return;
-        } catch {
-          console.warn('kruzhivo: stage dispatch failed; using current invocation', { runId });
+        } catch (error) {
+          if (hosted) console.warn('kruzhivo: first stage awaits browser', { runId, status:error.dispatchStatus || 0 });
+          await store.change(db=>{
+            const current=locate(db,runId).r;
+            const execution=current.execution;
+            if(current.status!=='running'||execution?.token!==null||execution.dispatchId!==dispatchId)return;
+            execution.awaitBrowser=true;
+            execution.expiresAt=Date.now()+stageLeaseMs;
+          });
         }
+        return;
       }
       await start(runId, key, permit, dispatchId);
     };
@@ -451,7 +459,8 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         const {r}=locate(await store.read(),m[1]);
         const {permit,execution,...publicRun}=r;
         const documentProgress=r.documentProgress&&Object.fromEntries(['phase','completedParts','totalParts','processedCharacters','totalCharacters'].map(k=>[k,r.documentProgress[k]]));
-        return json(res,200,{id:r.id,status:r.status,stages:r.stages,stageTimes:r.stageTimes,documentProgress,finishedAt:r.finishedAt,error:r.error,...(r.status==='running'?{}:{run:publicRun})});
+        const pendingStep = r.status==='running' && execution?.token===null && execution.awaitBrowser ? execution.dispatchId : null;
+        return json(res,200,{pendingStep,analysisMode:r.analysisMode,id:r.id,status:r.status,stages:r.stages,stageTimes:r.stageTimes,documentProgress,finishedAt:r.finishedAt,error:r.error,...(r.status==='running'?{}:{run:publicRun})});
       }
       m = p.match(/^\/api\/runs\/([^/]+)\/(advance|resume)$/);
       if(req.method==='POST'&&m){

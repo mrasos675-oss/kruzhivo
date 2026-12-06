@@ -30,3 +30,24 @@ test('Failure notice retains successful time and exposes a manual status action'
  // Manual status updates bypass perform(), which holds state.busy during mutations.
  assert.match(source,/\['refresh-status','sidebar-toggle'/);
 });
+
+test('Visible checks start a queued agent with a separate request',async()=>{
+ const f=fixture(),requests=[];
+ f.context.api=async(path,data)=>{
+  requests.push([path,data]);
+  return path.endsWith('/status')?{status:'running',pendingStep:'next-agent'}:{id:'current'};
+ };
+ await f.tick();
+ assert.deepEqual(requests.map(([path,data])=>[path,data?.dispatchId]),[
+  ['runs/current/status',undefined],['runs/current/advance','next-agent'],
+ ]);
+ assert.equal(f.paints(),1);
+});
+
+test('Historical part counts stay out of the check screens',()=>{
+ const context={};vm.createContext(context);
+ vm.runInContext(source.slice(source.indexOf('function documentProgress(r)'),source.indexOf("\ndocument.addEventListener('change',event=>{if(event.target.id==='document-status')")),context);
+ const previous={status:'failed',documentProgress:{phase:'summary',completedParts:4,totalParts:5,processedCharacters:128000,totalCharacters:156587}};
+ assert.equal(context.documentProgress(previous),'<p role="status">Подготовка документа к анализу.</p>');
+ assert.match(context.documentProgress({analysisMode:'whole'}),/одним запросом/);
+});
