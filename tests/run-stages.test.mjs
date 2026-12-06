@@ -215,11 +215,12 @@ test('The Mac worker completes a queued check without browser requests, and a co
  const text=SAMPLE_TEXT+'\n'+'Я'.repeat(205_000);
  await store.change(db=>{db.documents[2].versions[0]=version(text);});
  const calls=[],pending=[];
- let releaseAnalyst,startedAnalyst;
+ let releaseAnalyst,startedAnalyst,providerRefuses=false;
  const analystStarted=new Promise(resolve=>{startedAnalyst=resolve;});
  const waitAnalyst=new Promise(resolve=>{releaseAnalyst=resolve;});
  const workerFetcher=async(_url,options)=>{
   assert.equal(options.headers.Authorization,'Bearer test-model-key');
+  if(providerRefuses)return Response.json({message:'private error body'},{status:429});
   const input=JSON.parse(JSON.parse(options.body).messages[1].content);
   assert.equal(input.document,text);
   assert.equal(input.partIndexes,undefined);
@@ -279,6 +280,18 @@ test('The Mac worker completes a queued check without browser requests, and a co
   assert.ok(done.run.aiInputs.every(input=>input.documentCharacters===text.length));
   assert.ok(done.run.findings.every(f=>f.review&&f.editor));
   assert.deepEqual(await memory.list('background-reviews/jobs/'),[]);
+  providerRefuses=true;
+  const rejected=await fetch(base+'/api/documents/'+doc.id+'/runs',{
+   method:'POST',headers,body:JSON.stringify({versionId:doc.versions[0].id,mode:'api'}),
+  });
+  assert.equal(rejected.status,202);
+  const failedId=(await rejected.json()).id;
+  assert.equal(await worker.tick(),true);
+  const failed=await (await fetch(base+'/api/runs/'+failedId+'/status',{headers})).json();
+  assert.equal(failed.status,'failed');
+  assert.match(failed.error,/HTTP 429/);
+  assert.equal(failed.run.providerDiagnostics.find(item=>item.phase==='headers_received').httpStatus,429);
+  assert.equal(JSON.stringify(failed).includes('private error body'),false);
  }finally{
   releaseAnalyst();
   server.closeAllConnections();

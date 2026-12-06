@@ -19,6 +19,39 @@ function object(value) {
   return value!==null&&typeof value==='object'&&!Array.isArray(value);
 }
 
+function failureMessage(failure,timedOut) {
+  switch(failure?.kind){
+    case 'provider_http':{
+      const status=failure.status;
+      if(!Number.isInteger(status)||status<400||status>599)break;
+      if(status===401)return 'Провайдер отклонил API-ключ.';
+      if(status===402)return 'Провайдер сообщил о недостатке средств или лимите расходов.';
+      if(status===413)return 'Провайдер отклонил запрос из-за размера документа.';
+      if(status===429)return 'Провайдер вернул HTTP 429. Достигнут лимит запросов.';
+      return 'Провайдер модели вернул HTTP '+status+'.';
+    }
+    case 'network': return 'Обработчику на Mac не удалось получить HTTP-ответ провайдера модели.';
+    case 'invalid_response': return 'Провайдер ответил, но приложение не смогло принять результат модели.';
+    case 'storage': return 'Обработчику не удалось прочитать или сохранить промежуточный результат на сайте.';
+    case 'timeout': return 'Истекло время ожидания ответа модели. Можно продолжить проверку.';
+  }
+  return timedOut===true?'Истекло время ожидания ответа модели. Можно продолжить проверку.':
+    'Фоновая проверка прервана. Можно продолжить с сохранённого этапа.';
+}
+
+function safeDiagnostics(items) {
+  if(!Array.isArray(items))return [];
+  return items.slice(-100).filter(row=>object(row)&&stages.includes(row.stage)&&
+    /^[a-z_]{1,48}$/.test(row.phase||'')).map(row=>{
+    const item={stage:row.stage,phase:row.phase};
+    for(const key of ['attempt','elapsedMs','httpStatus'])if(Number.isSafeInteger(row[key]))item[key]=row[key];
+    if(typeof row.at==='string'&&Number.isFinite(Date.parse(row.at)))item.at=new Date(row.at).toISOString();
+    if(/^[A-Z_]{1,50}$/.test(row.code||''))item.code=row.code;
+    if(/^[A-Za-z0-9._:-]{1,200}$/.test(row.providerRequestId||''))item.providerRequestId=row.providerRequestId;
+    return item;
+  });
+}
+
 async function workerBody(req) {
   let body=req.body;
   if(body===undefined){
@@ -154,13 +187,12 @@ export async function reviewWorkerApi(req,res,{token,master,storage,history,sche
         const {r}=locate(db,runId);
         if(r.execution?.token!==input.lease)throw fail(pendingError,409);
         if(r.status!=='running')return;
+        r.providerDiagnostics=safeDiagnostics(input.diagnostics);
         if(input.success===true&&!nextStage(r)){
           r.status='completed';
           r.finishedAt=new Date().toISOString();
-          r.providerDiagnostics=Array.isArray(input.diagnostics)?input.diagnostics.slice(-100):[];
         }else{
-          finishInterrupted(r,'failed',input.timedOut===true?'Истекло время ожидания ответа модели. Можно продолжить проверку.':
-            'Фоновая проверка прервана. Можно продолжить с сохранённого этапа.');
+          finishInterrupted(r,'failed',failureMessage(input.failure,input.timedOut));
         }
       });
     }
