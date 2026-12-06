@@ -11,7 +11,32 @@ import { createCloudStore } from '../server/cloud-store.mjs';
 import { newSession } from '../server/cloud-security.mjs';
 import { randomBytes } from 'node:crypto';
 
-function storage(){const files=new Map();let rev=0;return {async get(p){const r=files.get(p);return r?{statusCode:200,stream:new Blob([r.bytes]).stream()}:null;},async head(p){return {etag:files.get(p)?.etag};},async put(p,bytes,o){const r=files.get(p);if(o.ifMatch&&o.ifMatch!==r?.etag)throw Object.assign(Error('race'),{name:'BlobPreconditionFailedError'});if(r&&o.allowOverwrite===false)throw Object.assign(Error('race'),{name:'BlobAlreadyExistsError'});files.set(p,{bytes,etag:String(++rev)});},async del(p){files.delete(p);}};}
+import { createReviewWorker } from '../server/review-worker.mjs';
+import { createSharedConnection } from '../server/shared-connection.mjs';
+
+function storage(){
+ const files=new Map();let rev=0;
+ const read=(p)=>files.get(p);
+ const putMany=async changes=>{
+  for(const {path,options={}} of changes){
+   const current=read(path);
+   if(options.ifMatch&&options.ifMatch!==current?.etag)throw Object.assign(Error('race'),{name:'BlobPreconditionFailedError'});
+   if(options.allowOverwrite===false&&current)throw Object.assign(Error('race'),{name:'BlobAlreadyExistsError'});
+  }
+  for(const {path,bytes,remove} of changes){
+   if(remove)files.delete(path);
+   else files.set(path,{bytes,etag:String(++rev)});
+  }
+ };
+ return {
+  async get(p){const r=read(p);return r?{statusCode:200,stream:new Blob([r.bytes]).stream()}:null;},
+  async head(p){return {etag:read(p)?.etag};},
+  async put(p,bytes,options){await putMany([{path:p,bytes,options}]);},
+  putMany,
+  async list(prefix){return [...files.keys()].filter(path=>path.startsWith(prefix)).sort();},
+  async del(p){files.delete(p);},
+ };
+}
 
 test('Each invocation completes one checkpoint; resuming skips completed stages and preserves the failed attempt',async()=>{
  const v=version(SAMPLE_TEXT),d={id:'doc',runs:[]},r=newRun(d,v,'demo',[],[],'');d.runs.push(r);
@@ -178,6 +203,87 @@ test('A two-half check uses a fresh invocation for each request and resumes the 
   assert.ok(done.findings.every(f=>f.review&&f.editor));
   assert.equal(dispatchIds.size,7);
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
+
+test('The Mac worker completes a queued check without browser requests, and a competing worker cannot duplicate it',async()=>{
+ const master=randomBytes(32).toString('base64url'),token=randomBytes(32).toString('base64url');
+ const session=newSession(master),memory=storage(),store=createCloudStore(session.id,master,memory);
+ const shared=createSharedConnection(master,memory);
+ await store.initialize();
+ const model='deepseek/deepseek-v4.1-flash-1017';
+ await shared.set('test-model-key',{provider:'polza',model});
+ const text=SAMPLE_TEXT+'\n'+'Я'.repeat(205_000);
+ await store.change(db=>{db.documents[2].versions[0]=version(text);});
+ const calls=[],pending=[];
+ let releaseAnalyst,startedAnalyst;
+ const analystStarted=new Promise(resolve=>{startedAnalyst=resolve;});
+ const waitAnalyst=new Promise(resolve=>{releaseAnalyst=resolve;});
+ const workerFetcher=async(_url,options)=>{
+  assert.equal(options.headers.Authorization,'Bearer test-model-key');
+  const input=JSON.parse(JSON.parse(options.body).messages[1].content);
+  assert.equal(input.document,text);
+  assert.equal(input.partIndexes,undefined);
+  assert.equal(input.task,undefined);
+  let result;
+  if(input.catalog){
+   calls.push('analyst');startedAnalyst();await waitAnalyst;result=demoAnalysis(SAMPLE_TEXT);
+  }else if(input.findings[0].review){
+   calls.push('editor');
+   result={edits:input.findings.map(f=>({findingId:f.id,explanation:'Сверка',proposal:null,meaning:'uncertain',meaningExplanation:'Сверка'}))};
+  }else{
+   calls.push('reviewer');
+   result={reviews:input.findings.map(f=>({findingId:f.id,verdict:'insufficient',explanation:'Сверка',counterarguments:[],
+    evidence:[],checks:{context:'Текст',exception:'Текст',applicability:'Текст',freshness:'Текст'},doubts:[]}))};
+  }
+  return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(result)}}]});
+ };
+ const server=http.createServer((req,res)=>createHostedHandler({
+  getMaster:()=>master,getAdminToken:()=>token,getWorkerToken:()=>token,authRequired:false,storage:memory,
+  fetcher:async()=>assert.fail('Vercel must never call the provider for a background run'),
+  getDispatcher:()=>async()=>assert.fail('A background run must never be dispatched by the browser'),
+  schedule:promise=>pending.push(promise),
+ })(req,res));
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const base='http://127.0.0.1:'+server.address().port,origin=base.replace('http:','https:');
+ const headers={'Content-Type':'application/json','x-kruzhivo-client':'1',Origin:origin,Cookie:session.cookie.split(';')[0]};
+ const makeWorker=(workerToken)=>createReviewWorker({origin,token:workerToken,fetcher:workerFetcher,
+  request:(url,options)=>fetch(base+url.pathname,options),log:()=>{}});
+ try{
+  await assert.rejects(makeWorker(randomBytes(32).toString('base64url')).ping(),{status:404});
+  const doc=(await store.read()).documents[2];
+  const response=await fetch(base+'/api/documents/'+doc.id+'/runs',{
+   method:'POST',headers,body:JSON.stringify({versionId:doc.versions[0].id,mode:'api'}),
+  });
+  assert.equal(response.status,202);
+  const {id}=await response.json();
+  const status=async()=>await (await fetch(base+'/api/runs/'+id+'/status',{headers})).json();
+  await store.change(db=>{db.documents[2].runs.at(-1).createdAt=new Date(Date.now()-900000).toISOString();});
+  const waiting=await status();
+  assert.equal(waiting.orchestration,'background-v1');
+  assert.equal(waiting.workerQueued,true);
+  assert.equal(waiting.pendingStep,null);
+  assert.equal(calls.length,0);
+  const worker=makeWorker(token);
+  const active=worker.tick();
+  await Promise.race([analystStarted,active.then(()=>assert.fail('Expected a worker model request'))]);
+  assert.equal(await makeWorker(token).tick(),false);
+  releaseAnalyst();
+  assert.equal(await active,true);
+  for(const job of pending)await job;
+  assert.deepEqual(calls,['analyst','reviewer','editor']);
+  const done=await status();
+  assert.equal(done.status,'completed');
+  assert.equal(done.run.execution,undefined);
+  assert.equal(done.analysisMode,'whole');
+  assert.equal(done.documentProgress,null);
+  assert.ok(done.run.aiInputs.every(input=>input.documentCharacters===text.length));
+  assert.ok(done.run.findings.every(f=>f.review&&f.editor));
+  assert.deepEqual(await memory.list('background-reviews/jobs/'),[]);
+ }finally{
+  releaseAnalyst();
+  server.closeAllConnections();
+  await new Promise(resolve=>server.close(resolve));
+ }
 });
 
 test('Recovery uses the active stage lease instead of total run age and expires abandoned stages',async()=>{

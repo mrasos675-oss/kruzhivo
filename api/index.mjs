@@ -1,3 +1,4 @@
+import { reviewWorkerApi } from '../server/review-worker-api.mjs';
 import { createRedisAuthStore } from '../server/auth-redis.mjs';
 import { createRunDispatcher } from '../server/run-dispatch.mjs';
 import { createGithubHistory } from '../server/github-history.mjs';
@@ -13,7 +14,7 @@ import { createCloudStore } from '../server/cloud-store.mjs';
 import { createSharedConnection } from '../server/shared-connection.mjs';
 import { sessionFromCookie, newSession, checkOrigin, isAdmin, validAdminToken, adminCookie } from '../server/cloud-security.mjs';
 
-export function createHostedHandler({getDispatcher=createRunDispatcher,getMaster=()=>process.env.KRUZHIVO_SESSION_SECRET,getAdminToken=()=>process.env.KRUZHIVO_ADMIN_TOKEN,storage,fetcher,pilotMode=false,getAccounts=()=>process.env.KRUZHIVO_ACCOUNTS,getAdminAccount=()=>process.env.KRUZHIVO_ADMIN_ACCOUNT,getDemoLogin=()=>process.env.KRUZHIVO_DEMO_LOGIN==='1',authRequired=true,getRedisAuth=()=>null,schedule=promise=>waitUntil(promise.catch(()=>console.error('kruzhivo: background job failed')))}={}) {
+export function createHostedHandler({getDispatcher=createRunDispatcher,getMaster=()=>process.env.KRUZHIVO_SESSION_SECRET,getAdminToken=()=>process.env.KRUZHIVO_ADMIN_TOKEN,storage,fetcher,pilotMode=false,getAccounts=()=>process.env.KRUZHIVO_ACCOUNTS,getAdminAccount=()=>process.env.KRUZHIVO_ADMIN_ACCOUNT,getDemoLogin=()=>process.env.KRUZHIVO_DEMO_LOGIN==='1',authRequired=true,getRedisAuth=()=>null,getWorkerToken=()=>process.env.KRUZHIVO_REVIEW_WORKER_TOKEN,schedule=promise=>waitUntil(promise.catch(()=>console.error('kruzhivo: background job failed')))}={}) {
 return async function handler(req, res) {
   const requestStartedAt = Date.now();
   res.setHeader('Cache-Control', 'private, no-store');
@@ -23,6 +24,9 @@ return async function handler(req, res) {
     const origin = checkOrigin(req), master = getMaster();
     if (!master || master.length < 43) throw new Error('Missing server configuration');
     const path=req.url.split('?')[0],demoLogin=getDemoLogin()===true;
+    const workerToken=getWorkerToken();
+    const history=pilotMode?createGithubHistory(process.env.KRUZHIVO_GITHUB_TOKEN,storage):null;
+    if(path==='/api/internal/review-worker')return await reviewWorkerApi(req,res,{token:workerToken,master,storage,history,schedule});
     const accounts=[...parseAccounts(getAccounts()),...parseAccounts(getAdminAccount())];
     const auth=authRequired?createAccountAuth(master,accounts,storage,{
       redis:getRedisAuth(),demoEnabled:demoLogin,
@@ -87,6 +91,8 @@ return async function handler(req, res) {
     const credential=shared?{...sharedCredential,model:sharedCredential.connection.model}:personal;
     const canManage=!!shared&&(account?account.role==='admin':isAdmin(req.headers.cookie,adminToken,master));
     const usesShared=!!sharedCredential?.key;
+    const backgroundCredential=workerToken?.length>=43&&storage?.putMany&&credential.revision
+      ? {shared:usesShared,revision:credential.revision} : null;
     const access=shared?{
       shared:true,canManage,usingShared:usesShared,personalConfigured:!!personal.key,personalConnection:canManage?personal.connection:null,
       login:async token=>{if(!validAdminToken(token,adminToken))throw Object.assign(new Error('Неверная ссылка управления.'),{status:403});res.setHeader('Set-Cookie',adminCookie(adminToken,master));},
@@ -107,7 +113,7 @@ return async function handler(req, res) {
         return store.setCredential(key,model,connection);
       }, valid: () => usesShared?shared.valid(credential.revision):store.validCredential(credential.revision),
         ...(usesShared?{reserve:()=>shared.reserve(credential.revision),touch:token=>shared.touch(token,credential.revision),release:token=>shared.release(token)}:{}) },
-      dispatchStep:getDispatcher(req), schedule, requestStartedAt, history: pilotMode ? createGithubHistory(process.env.KRUZHIVO_GITHUB_TOKEN, storage) : null,
+      dispatchStep:getDispatcher(req), schedule, requestStartedAt, backgroundCredential, history,
     });
     await app.handler(req, res);
   } catch (e) {

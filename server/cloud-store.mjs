@@ -3,6 +3,7 @@ import { documentFormat, documentTypes, decodeUpload, prepareDocument, originalP
 import { randomUUID, createHash } from 'node:crypto';
 import { seed } from './store.mjs';
 import { fail } from './files.mjs';
+import { backgroundJobPath, isExpiredRun } from './background-review.mjs';
 import { sealKey, openKey } from './cloud-security.mjs';
 import { legacyConnection, emptyConnection, normalizeConnection } from './providers.mjs';
 
@@ -30,14 +31,21 @@ export function createCloudStore(workspace, master, storage, { initialDb = seed,
     if(!state)throw fail('Рабочее пространство недоступно. Обновите страницу.',503);
     return state;
   }
-  function mutate(fn) {
+  function mutate(fn, extraChanges) {
     const operation = queue.then(async () => {
       // Retry only the pure mutation against the latest snapshot, with an atomic ETag guard.
       for (let attempt = 0; attempt < 5; attempt++) {
         // Conditional writes still use the storage ETag read before the snapshot.
         const {etag}=await storage.head(path),state=await requireState(true),result=fn(state);
         const serialized = JSON.stringify(state);
-        try { await storage.put(path, serialized, { ...writeOptions, allowOverwrite: true, ifMatch: etag }); snapshot=undefined; return result; }
+        const write={path,bytes:serialized,options:{...writeOptions,allowOverwrite:true,ifMatch:etag}};
+        const extras=extraChanges?.(result)||[];
+        try {
+          if(extras.length)await storage.putMany([write,...extras]);
+          else await storage.put(path,serialized,write.options);
+          snapshot=undefined;
+          return result;
+        }
         catch (e) { if (e.name !== 'BlobPreconditionFailedError') throw e; }
       }
       throw fail('Данные изменяются в другой вкладке. Повторите действие.', 409);
@@ -61,14 +69,16 @@ export function createCloudStore(workspace, master, storage, { initialDb = seed,
       snapshot=undefined;return db;
     },
     async read() { return (await requireState()).db; },
-    change(fn) { return mutate(s => {
+    change(fn, backgroundCredential) { return mutate(s => {
       const result = fn(s.db);
       if (s.db.documents.length > 40 || s.db.examples.length > 100 || s.db.documents.some(d => d.runs.length > 40 || d.versions.length > 40)) throw fail('Достигнут лимит учебного рабочего пространства.', 413);
       const runs = s.db.documents.flatMap(d => d.runs);
       if (runs.filter(r => r.status === 'running').length > 1) throw fail('Дождитесь завершения текущей проверки или остановите её.', 429);
       if (runs.filter(r => r.mode === 'api' && Date.now() - Date.parse(r.createdAt) < 3600000).length > 8) throw fail('Лимит демки — 8 запусков API в час. Повторите позже.', 429);
       return result;
-    }); },
+    }, backgroundCredential && (run => run.orchestration==='background-v1' ? [{
+      path:backgroundJobPath(run.id),bytes:JSON.stringify({workspace,credential:backgroundCredential,queuedAt:run.createdAt}),
+    }] : [])); },
     async credential() {
       const state=await requireState(),c=state.credential;
       if (!c) { const connection = normalizeConnection(state.connection || emptyConnection(), { allowEmptyModel: true }); return { key: '', model: connection.model, connection, expiresAt: null, revision: null }; }
@@ -86,8 +96,8 @@ export function createCloudStore(workspace, master, storage, { initialDb = seed,
     async validCredential(revision) { const c=(await requireState()).credential; return !!revision && c?.revision === revision; },
     async recover(snapshot) {
       const db=snapshot||await this.read();
-      if(!db.documents.some(d=>d.runs.some(r=>r.status==='running'&&Date.now()>(r.execution?.expiresAt||Date.parse(r.createdAt)+300000))))return db;
-      return this.change(db => { for (const d of db.documents) for (const r of d.runs) if (r.status === 'running' && Date.now() > (r.execution?.expiresAt||Date.parse(r.createdAt)+300000)) {
+      if(!db.documents.some(d=>d.runs.some(r=>isExpiredRun(r))))return db;
+      return this.change(db => { for (const d of db.documents) for (const r of d.runs) if (isExpiredRun(r)) {
         r.status = 'failed'; r.error = 'Проверка прервана или превысила время выполнения. Можно продолжить с прерванного этапа.'; r.finishedAt = new Date().toISOString();
         for (const stage of Object.keys(r.stages)) { if (r.stages[stage] === 'running') r.stages[stage] = 'failed'; else if (r.stages[stage] === 'queued') r.stages[stage] = 'not_started'; }
       } return db; });
