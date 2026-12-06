@@ -17,27 +17,20 @@ try{
  const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.setRequestInterception(true);page.on('request',req=>req.url().startsWith(base)||req.url().startsWith('data:')?req.continue():req.abort());
  const path=join(dir,'Таблица.docx');await writeFile(path,fixtures.docx);
- for(const mode of ['original','text']){
-  await page.goto(base+'/gov/new');await page.waitForSelector('#docx-input');await (await page.$('#docx-input')).uploadFile(path);
-  await page.waitForFunction(()=>document.querySelector('#file-status')?.textContent.includes('Файл загружен'));
-  assert.equal(await page.$$eval('[name=transferMode]:checked',items=>items.length),0);
-  assert.equal(await page.$eval('[name=transferMode][value=original]',e=>e.disabled),false);
-  await page.click(`[name=transferMode][value=${mode}]`);
-  await page.$eval('[name=name]',e=>{e.value='Проверка передачи';e.dispatchEvent(new Event('input',{bubbles:true}));});
-  await page.select('[name=kind]','Постановление');await page.select('[name=source]','draft');
-  await page.click('#upload-form button[type=submit]');await page.waitForSelector('#run-form');
-  assert.equal(await page.$eval('[name=transferMode]:checked',e=>e.value),mode);
-  await page.click('#run-form button[type=submit]');await page.waitForSelector('#send-run-form');
-  assert.equal(await page.$eval('[name=transferMode]',e=>e.value),mode);
-  await page.click('[name=permission]');await page.click('#send-run-form button[type=submit]');
-  await page.waitForFunction(()=>document.querySelector('.check-results-details'));
-  const text=await page.$eval('.check-results-details',e=>e.textContent);assert(text.includes(mode==='original'?'Передать оригинал':'Извлечь текст перед проверкой'));
-  assert.equal(Array.isArray(sent.at(-1).input),mode==='original');
-  console.log('PASS browser: '+mode+' → upload → preparation → consent → result, correct API payload');
- }
+ await page.goto(base+'/gov/new');await page.waitForSelector('#docx-input');await (await page.$('#docx-input')).uploadFile(path);
+ await page.waitForFunction(()=>document.querySelector('#file-status')?.textContent.includes('Файл загружен'));
+ assert.equal(await page.$$eval('[name=transferMode]',items=>items.length),0);
+ await page.$eval('[name=name]',e=>{e.value='Проверка передачи';e.dispatchEvent(new Event('input',{bubbles:true}));});
+ await page.select('[name=kind]','Постановление');await page.select('[name=source]','draft');
+ await page.click('#upload-form button[type=submit]');await page.waitForSelector('#run-form');
+ await page.click('#run-form button[type=submit]');await page.waitForSelector('#send-run-form');
+ await page.click('[name=permission]');await page.click('#send-run-form button[type=submit]');
+ await page.waitForFunction(()=>document.querySelector('.check-results-details'));
+ const text=await page.$eval('.check-results-details',e=>e.textContent);assert(text.includes('Извлечь текст перед проверкой'));
+ assert.equal(typeof sent.at(-1).input,'string');
  await page.setViewport({width:390,height:844});await page.goto(base+'/gov/new');await page.waitForSelector('#docx-input');await (await page.$('#docx-input')).uploadFile(path);
  await page.waitForFunction(()=>document.querySelector('#file-status')?.textContent.includes('Файл загружен'));
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  await page.screenshot({path:'/tmp/kruzhivo-document-transfer-mobile.png',fullPage:true});
- assert.deepEqual(errors,[]);console.log('PASS mobile: both choices visible, no horizontal overflow or browser errors');
+ assert.deepEqual(errors,[]);console.log('PASS mobile: automatic text transfer, no horizontal overflow or browser errors');
 }finally{await browser.close();await app.close();await rm(dir,{recursive:true,force:true});}

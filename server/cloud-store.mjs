@@ -93,15 +93,18 @@ export function createCloudStore(workspace, master, storage, { initialDb = seed,
       } return db; });
     },
     originals: {
-      async prepare(fileName, base64) {
+      async prepare(fileName, base64, options) {
         const extension = documentFormat(fileName), bytes = decodeUpload(base64);
-        const prepared = await prepareDocument(bytes, fileName), uploadId = randomUUID();
+        const prepared = await prepareDocument(bytes, fileName, options);
+        if (prepared.scanItems) return prepared;
+        const uploadId = randomUUID();
         await storage.put(prefix + `pending/${uploadId}.json`, JSON.stringify({ fileName, extension, base64, ...prepared, at: Date.now() }), { ...writeOptions, ttlDays: 1, allowOverwrite: false });
         return { ...prepared, fileName, uploadId, size: bytes.length };
       },
-      async prepareParts(uploadId, manifest, bytes) {
+      async prepareParts(uploadId, manifest, bytes, options) {
         const {fileName, size, count, sha256} = manifest;
-        const prepared = await prepareDocument(bytes, fileName);
+        const prepared = await prepareDocument(bytes, fileName, options);
+        if (prepared.scanItems) return prepared;
         const entry = {fileName, extension:documentFormat(fileName), ...prepared, size, count, sha256, at:Date.now()};
         await storage.put(prefix + `pending/${uploadId}.json`, JSON.stringify(entry), { ...writeOptions, ttlDays:1, allowOverwrite:true });
         return {...prepared, fileName, uploadId, size};
@@ -134,7 +137,7 @@ export function createCloudStore(workspace, master, storage, { initialDb = seed,
           await storage.put(path,bytes,options);
           for (const key of cleanup) await storage.del(key);
         }
-        version.original = { ...(entry.pdfPages && { pdfPages: entry.pdfPages }), fileId, extension: entry.extension || 'docx', fileName: entry.fileName, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }; version.fileName = entry.fileName;
+        version.original = { ...(entry.ocrCount && { ocrCount:entry.ocrCount }), ...(entry.emptyScans && { emptyScans:entry.emptyScans }), ...(entry.pdfPages && { pdfPages: entry.pdfPages }), fileId, extension: entry.extension || 'docx', fileName: entry.fileName, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }; version.fileName = entry.fileName;
       },
       async discard(version) { if (version.original) await storage.del(prefix + 'originals/' + originalPath(version.original)); },
       async read(version) {

@@ -43,14 +43,15 @@ export function createUploadParts({put, get, del}, originals) {
       if (!Number.isSafeInteger(index) || index < 0 || index >= m.count || bytes.length !== Math.min(PART_BYTES, m.size - index * PART_BYTES)) throw fail('Некорректная часть файла.',400);
       await put(key(id) + index, bytes); return {ok:true};
     },
-    async finish(id) {
+    async finish(id, options) {
       const m = await manifest(id);
       const bytes = await collectUploadParts(get, key(id), m);
-      let prepared;
-      if (m.count > 1 && originals.prepareParts) {
-        prepared = await originals.prepareParts(id, m, bytes);
-      } else {
-        prepared = await originals.prepare(m.fileName, bytes.toString('base64'));
+      const keepParts = m.count > 1 && originals.prepareParts;
+      const prepared = keepParts
+        ? await originals.prepareParts(id, m, bytes, options)
+        : await originals.prepare(m.fileName, bytes.toString('base64'), options);
+      if (prepared.scanItems) return prepared;
+      if (!keepParts) {
         for (let i=0;i<m.count;i++) await del(key(id) + i);
         await del(key(id) + 'manifest');
       }

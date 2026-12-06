@@ -1,4 +1,5 @@
 import { documentLengthError } from '../shared/document-limits.mjs';
+import { checkedScanText, readDocxScans, readScans } from './scan-reading.mjs';
 import { fail, extractDocx } from './files.mjs';
 
 export const documentTypes = Object.freeze({
@@ -20,30 +21,65 @@ export function originalPath(original) {
   if (!/^[a-f0-9-]{36}$/.test(original?.fileId) || !documentTypes[originalExtension(original)]) throw fail('Оригинал документа не сохранён.', 404);
   return original.fileId + '.' + originalExtension(original);
 }
+function mergePageText(native, recognized) {
+  const searchable = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, '');
+  const source = searchable(native), scan = searchable(recognized);
+  if (!scan || source.includes(scan)) return native;
+  if (!source || scan.includes(source)) return recognized;
+  const additional = recognized.split('\n').filter(line => !source.includes(searchable(line)));
+  return [native, ...additional].join('\n');
+}
 // Keep physical page numbers so a model citation can be checked against the saved original.
-export async function prepareDocument(bytes, fileName) {
+export async function prepareDocument(bytes, fileName, options = {}) {
+  if (options.automatic && documentFormat(fileName) === 'docx') {
+    const prepared = readDocxScans(bytes, options.readings);
+    if (prepared) return prepared;
+  }
   if (documentFormat(fileName) !== 'pdf') return { text: await extractDocument(bytes, fileName) };
   if (!bytes.subarray(0, 1024).includes(Buffer.from('%PDF-'))) throw fail('Не удалось прочитать PDF.');
-  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { getDocument, OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = getDocument({ data: new Uint8Array(bytes), isEvalSupported: false, useSystemFonts: false, stopAtErrors: true });
   try {
     const pdf = await task.promise;
     const pages = [];
-    const ranges = [];
-    let length = 0;
+    const scanPages = [];
     for (let number = 1; number <= pdf.numPages; number++) {
       const page = await pdf.getPage(number);
       const content = await page.getTextContent();
       const text = content.items.map(item => (item.str || '') + (item.hasEOL ? '\n' : ' ')).join('').trim();
-      const start = length + (number > 1 ? 2 : 0);
-      length = start + text.length;
-      ranges.push({ start, end: length });
+      if (options.automatic) {
+        // Read scans underneath captions or other selectable text as well.
+        let scan = !text;
+        if (!scan) {
+          const ops = await page.getOperatorList();
+          scan = ops.fnArray.some((op, index) => {
+            const args = ops.argsArray[index];
+            if (op === OPS.paintImageXObject) return args[1] >= 240 && args[2] >= 120;
+            return op === OPS.paintInlineImageXObject && args[0]?.width >= 240 && args[0]?.height >= 120;
+          });
+        }
+        if (scan) scanPages.push(number);
+      }
       pages.push(text);
       page.cleanup();
     }
+    if (scanPages.length) {
+      const result = readScans(scanPages, options.readings);
+      if (result.scanItems) return result;
+      for (const [number, recognized] of result) pages[number - 1] = mergePageText(pages[number - 1], recognized);
+    }
+    let offset = 0;
+    const scanned = new Set(scanPages);
+    const ranges = pages.map((page, index) => {
+      const start = offset, end = start + page.length;
+      offset = end + 2;
+      return { start, end, ...(scanned.has(index + 1) && { ocr: true }) };
+    });
+    const emptyScans = scanPages.filter(number => !pages[number - 1]);
     const text = pages.join('\n\n');
+    if (scanPages.length) checkedScanText(text);
     if (text.trim() && documentLengthError(text)) throw fail(documentLengthError(text),400);
-    return { text, pdfPages: ranges };
+    return { text, pdfPages: ranges, ...(scanPages.length && { ocrCount: scanPages.length, ...(emptyScans.length && { emptyScans }) }) };
   } catch (error) {
     if (error.status) throw error;
     throw fail('Не удалось прочитать PDF. Проверьте целостность файла и отсутствие пароля.');
