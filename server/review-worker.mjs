@@ -19,7 +19,9 @@ export function createReviewWorker({origin,token,request=fetch,fetcher,log=conso
         await response.body?.cancel();
         throw Object.assign(Error('Запрос обработчика завершился ошибкой.'),{status:response.status});
       }catch(error){
-        if(!retry||attempt===2||(error.status&&![429,500,502,503,504].includes(error.status)))throw error;
+        if(!retry||attempt===2||(error.status&&![429,500,502,503,504].includes(error.status))){
+          throw Object.assign(Error('Не удалось выполнить запрос к сайту.'),{workerApi:true,status:error.status});
+        }
         await sleep(1000*(attempt+1));
       }
     }
@@ -66,7 +68,7 @@ export function createReviewWorker({origin,token,request=fetch,fetcher,log=conso
       finally{checking=false;}
     },30_000);
     const diagnostics=[];
-    let success=false,timedOut=false;
+    let success=false,failure;
     try{
       const {run,text,key}=await readSnapshot(job);
       while(nextStage(run)){
@@ -81,11 +83,19 @@ export function createReviewWorker({origin,token,request=fetch,fetcher,log=conso
       }
       success=true;
     }catch(error){
-      timedOut=error.name==='TimeoutError'||error.status===504||diagnostics.at(-1)?.code==='TIMEOUT';
-      if(!signal.aborted)log(timedOut?'КружИИво: истекло время ожидания модели.':'КружИИво: фоновая проверка прервана.');
+      const last=diagnostics.at(-1);
+      const response=diagnostics.findLast(row=>row.phase==='headers_received');
+      if(error.workerApi)failure={kind:'storage'};
+      else if(error.name==='TimeoutError'||last?.code==='TIMEOUT'||last?.phase?.endsWith('_timeout'))failure={kind:'timeout'};
+      else if(last?.phase==='connection_failed')failure={kind:'network'};
+      else if(last?.attempt===response?.attempt&&last?.stage===response?.stage&&response?.httpStatus>=400){
+        failure={kind:'provider_http',status:response.httpStatus};
+      }else if(last?.httpStatus>=200||last?.phase==='response_parse_failed')failure={kind:'invalid_response'};
+      else failure={kind:'processing'};
+      if(!signal.aborted)log('КружИИво: фоновая проверка прервана.',failure.kind,failure.status||'');
     }finally{
       clearInterval(watcher);
-      await send('finish',{...job,success,timedOut,diagnostics});
+      await send('finish',{...job,success,failure,diagnostics});
     }
     return true;
   }
