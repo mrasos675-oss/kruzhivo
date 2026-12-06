@@ -39,7 +39,7 @@ test('A transient dispatch error retries the same checkpoint',async()=>{
  assert.deepEqual(bodies,[{dispatchId:'checkpoint'},{dispatchId:'checkpoint'}]);
 });
 
-test('Cold hosted requests continue separate stages, reject duplicate workers, and resume only the editor after failure',async()=>{
+test('A hosting loop error waits for an explicit browser advance; completed checkpoints survive resumption',async()=>{
  const master=randomBytes(32).toString('base64url'),session=newSession(master),blob=storage(),store=createCloudStore(session.id,master,blob);await store.initialize();
  const connection={provider:'deepseek',protocol:'chat-completions',baseUrl:'https://api.deepseek.com',model:'deepseek-chat',jsonMode:true};await store.setCredential('test-key',connection.model,connection);
  let calls=0,failEditor=true,block,unblock;const pending=[];let origin;
@@ -58,6 +58,7 @@ test('Cold hosted requests continue separate stages, reject duplicate workers, a
    const stale=await sendStage(id,firstDispatchId);
    assert.equal(stale.status,200);
    await stale.json();
+   throw Object.assign(Error('simulated Vercel loop protection'),{dispatchStatus:508});
   }
   const r=await sendStage(id,dispatchId);
   assert.equal(r.status,202);
@@ -70,6 +71,15 @@ test('Cold hosted requests continue separate stages, reject duplicate workers, a
  const db=await store.read(),doc=db.documents[2];block=true;const started=await post('documents/'+doc.id+'/runs',{versionId:doc.versions[0].id,mode:'api'});
  while(!unblock)await new Promise(r=>setTimeout(r,5));const queuedId=(await store.read()).documents.find(d=>d.id===doc.id).runs.at(-1).execution.dispatchId;
  await post('runs/'+started.id+'/advance',{dispatchId:queuedId});assert.equal(calls,1);unblock();block=false;
+ for(let i=0;i<pending.length;i++)await pending[i];
+ const status=async()=>await (await fetch(base+'/api/runs/'+started.id+'/status',{headers:headers()})).json();
+ const waiting=await status();
+ assert.equal(waiting.status,'running');
+ assert.equal(waiting.stages.analyst,'completed');
+ assert.ok(waiting.pendingStep);
+ assert.equal((await status()).pendingStep,waiting.pendingStep);
+ assert.equal(calls,1);
+ await post('runs/'+started.id+'/advance',{dispatchId:waiting.pendingStep});
  for(let i=0;i<pending.length;i++)await pending[i];
  const failed=(await store.read()).documents.find(d=>d.id===doc.id).runs.at(-1);assert.equal(failed.status,'failed');assert.equal(failed.stages.analyst,'completed');assert.equal(failed.stages.reviewer,'completed');assert.equal(failed.stages.editor,'failed');assert.equal(dispatches,3);assert.equal(calls,3);
  const saved=JSON.stringify(failed);failEditor=false;const resumed=await post('runs/'+failed.id+'/resume');for(let i=0;i<pending.length;i++)await pending[i];

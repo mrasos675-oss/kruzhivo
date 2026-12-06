@@ -58,7 +58,7 @@ async function api(path,data,method='POST') {
   const options = data===undefined ? {} : {
     method, headers:{'Content-Type':'application/json','x-kruzhivo-client':'1'}, body:JSON.stringify(data)
   };
-  const bounded = /^runs\/[^/]+\/status$/.test(path) || path.startsWith('auth/') || ['bootstrap','methodology','expert-cases'].includes(path);
+  const bounded = /^runs\/[^/]+\/(status|advance)$/.test(path) || path.startsWith('auth/') || ['bootstrap','methodology','expert-cases'].includes(path);
   const controller = bounded ? new AbortController() : null;
   const timer = controller && setTimeout(() => controller.abort(), 15000);
   try {
@@ -137,7 +137,7 @@ function runConfirmation(docId,versionId){
  const d=state.db.documents.find(d=>d.id===docId),v=d?.versions.find(v=>v.id===versionId);if(!v)return missing();
  const n=d.runs.filter(r=>r.versionId===v.id).length+1;
  const choice=state.runChoices,mode=choice?.docId===d.id&&choice.versionId===v.id?choice.mode:'api',unavailable=mode==='api'&&!state.db.config.configured;
- return shell(`<div class="upload-workflow">${head('Отправка на проверку')}${stepper(3)}<form id="send-run-form" class="card upload-panel" data-doc="${d.id}" data-version="${v.id}"><div class="document-summary"><h2>${esc(d.name)}</h2><p>Выбрана версия ${v.number} · проверка №${n}</p><p class="muted">${esc(v.original?(v.original.extension||'docx').toUpperCase():'Текст')} · версия ${v.number}</p></div><input type="hidden" name="mode" value="${esc(mode)}">${mode==='demo'?'<p class="workflow-unavailable">Учебный документ: будут показаны подготовленные ответы без вызова модели.</p>':'<p class="submission-caption">Документ и проверенные источники будут переданы модели для анализа. '+(state.pilotMode?'После анализа документ и результаты автоматически поступят в общую очередь экспертов.':'После анализа вы сможете рассмотреть замечания и направить документ эксперту.')+'</p>'}${v.text.length>32_000?'<p class="muted">Большой документ проверяется по частям. Время зависит от модели и объёма источников. Прогресс сохраняется; проверку можно остановить.</p>':''}${runSourcesContent(state.db.sources,mode)}<label class="radio submission-consent"><input name="permission" type="checkbox" required>${state.pilotMode?'Подтверждаю право передать документ на анализ ИИ и в общую очередь экспертов':'Подтверждаю право передать документ на проверку'}</label>${unavailable?'<p class="workflow-unavailable" role="status">Проверка временно недоступна. Администратору нужно подключить модель.</p>':''}<div class="workflow-footer">${A('#prepare/'+d.id+'/'+v.id,'← Назад','workflow-cancel')}<button type="submit" class="btn primary" ${unavailable?'disabled':''}>Начать проверку</button></div></form></div>`,'upload','Отправка документа');
+ return shell(`<div class="upload-workflow">${head('Отправка на проверку')}${stepper(3)}<form id="send-run-form" class="card upload-panel" data-doc="${d.id}" data-version="${v.id}"><div class="document-summary"><h2>${esc(d.name)}</h2><p>Выбрана версия ${v.number} · проверка №${n}</p><p class="muted">${esc(v.original?(v.original.extension||'docx').toUpperCase():'Текст')} · версия ${v.number}</p></div><input type="hidden" name="mode" value="${esc(mode)}">${mode==='demo'?'<p class="workflow-unavailable">Учебный документ: будут показаны подготовленные ответы без вызова модели.</p>':'<p class="submission-caption">Документ и проверенные источники будут переданы модели для анализа. '+(state.pilotMode?'После анализа документ и результаты автоматически поступят в общую очередь экспертов.':'После анализа вы сможете рассмотреть замечания и направить документ эксперту.')+'</p>'}${v.text.length>32_000?'<p class="muted">Документ отправляется целиком, если помещается в запрос с методикой и источниками. Для проверки по частям оставьте эту страницу открытой.</p>':''}${runSourcesContent(state.db.sources,mode)}<label class="radio submission-consent"><input name="permission" type="checkbox" required>${state.pilotMode?'Подтверждаю право передать документ на анализ ИИ и в общую очередь экспертов':'Подтверждаю право передать документ на проверку'}</label>${unavailable?'<p class="workflow-unavailable" role="status">Проверка временно недоступна. Администратору нужно подключить модель.</p>':''}<div class="workflow-footer">${A('#prepare/'+d.id+'/'+v.id,'← Назад','workflow-cancel')}<button type="submit" class="btn primary" ${unavailable?'disabled':''}>Начать проверку</button></div></form></div>`,'upload','Отправка документа');
 }
 
 function modeCaption(r) {return r.mode==='demo'?'<p class="mode-caption">Демонстрационные данные · подготовленные ответы, без запроса к модели.</p>':'';}
@@ -260,7 +260,7 @@ function resultsPage(id) {
  ${documentActionLog(d)}</div>`,'documents','Результаты проверки',{checksNavigation:false});
 }
 
-function runningPage(x) {const {r,d}=x;return shell(`${head('Проверяем документ',meta(x))}${stepper(3)}<p class="step-caption">Шаг 3 из 3 · Анализ текста</p><div class="stack">${state.analysisSync?.[r.id]?.error?notice('Статус проверки неизвестен','Ниже показан последний полученный ход анализа.'):notice('Проверка выполняется','Ход этой проверки обновляется каждые 30 секунд. Анализ продолжается на сервере.')}${analysisSyncNotice(r.id)}<div class="card run-progress" data-analysis-run="${r.id}">${r.mode==='api'&&r.stages.analyst==='running'?'<p class="muted" role="status">Модель обрабатывает документ.</p>':''}${documentProgress(r)}${[['analyst','Аналитик — 12 факторов'],['reviewer','Проверяющий — поиск возражений'],['editor','Редактор — проект правки']].map(([k,n])=>`<p>${r.stages[k]==='completed'?'✓':r.stages[k]==='running'?'●':'○'} ${n} · ${esc(labels[r.stages[k]]||'Выполняется')}</p>`).join('')}</div><div class="actions">${A('#documents','К документам')}${A(`#run-details/${r.id}`,'Состав и ход проверки')}${B('cancel','Остановить проверку','danger',`data-run="${r.id}"`)}</div></div>${modeCaption(r)}`,'documents','Проверяем документ');}
+function runningPage(x) {const {r,d}=x;return shell(`${head('Проверяем документ',meta(x))}${stepper(3)}<p class="step-caption">Шаг 3 из 3 · Анализ текста</p><div class="stack">${state.analysisSync?.[r.id]?.error?notice('Статус проверки неизвестен','Ниже показан последний полученный ход анализа.'):notice('Проверка выполняется','Ход проверки обновляется каждые 30 секунд. Оставьте страницу открытой для перехода к следующим этапам.')}${analysisSyncNotice(r.id)}<div class="card run-progress" data-analysis-run="${r.id}">${r.mode==='api'&&r.stages.analyst==='running'?'<p class="muted" role="status">Модель обрабатывает документ.</p>':''}${documentProgress(r)}${[['analyst','Аналитик — 12 факторов'],['reviewer','Проверяющий — поиск возражений'],['editor','Редактор — проект правки']].map(([k,n])=>`<p>${r.stages[k]==='completed'?'✓':r.stages[k]==='running'?'●':'○'} ${n} · ${esc(labels[r.stages[k]]||'Выполняется')}</p>`).join('')}</div><div class="actions">${A('#documents','К документам')}${A(`#run-details/${r.id}`,'Состав и ход проверки')}${B('cancel','Остановить проверку','danger',`data-run="${r.id}"`)}</div></div>${modeCaption(r)}`,'documents','Проверяем документ');}
 function errorPage(x) {
  const stages=[['analyst','анализа'],['reviewer','проверки замечаний'],['editor','подготовки правок']];
  const index=stages.findIndex(([key])=>!['completed','skipped'].includes(x.r.stages[key]));
@@ -268,11 +268,13 @@ function errorPage(x) {
  const action=index<=0?'Повторить анализ':`Продолжить с ${stages[index][1]}`;
  const p=x.r.documentProgress;
  const remaining=p && p.totalParts-p.completedParts;
+ const canCheckWhole=p?.phase==='summary'&&x.r.connection?.provider==='polza'&&x.r.connection?.model==='deepseek/deepseek-v4.1-flash-1017';
  let requests=x.r.mode==='demo'?'Учебный режим: обращений к ИИ не будет.':'Новые запросы к ИИ потребуются для незавершённых операций.';
- if (p?.phase==='summary') requests=`Осталось подготовить обзоры для ${remaining} из ${p.totalParts} частей, затем выполнить анализ.`;
+ if (canCheckWhole) requests='Если документ помещается вместе с методикой и источниками, «Аналитик» получит весь текст одним запросом.';
+ else if (p?.phase==='summary') requests=`Осталось подготовить обзоры для ${remaining} из ${p.totalParts} частей, затем выполнить анализ.`;
  if (p?.phase==='analysis') requests=`Осталось проверить ${remaining} из ${p.totalParts} частей.`;
  const continuation=saved.length?'Используются сохранённые результаты '+saved.join(' и ')+'.'
-   :p?.completedParts?'Сохранённые результаты по частям будут использованы при продолжении.':'Этап анализа будет продолжен.';
+   :canCheckWhole?'Готовые обзоры сохранены.':p?.completedParts?'Сохранённые результаты по частям будут использованы при продолжении.':'Этап анализа будет продолжен.';
  return shell(`${head('Проверка не завершена',meta(x))}<div class="stack">${notice('Ошибка',runErrorText(x.r),'error')}${documentProgress(x.r)}${notice('Продолжение проверки',`${continuation} ${requests} Прежняя попытка и решения специалиста остаются в истории.`)}${notice('Новая проверка с начала',`Все этапы будут выполнены заново, без использования результатов прежней попытки. ${x.r.mode==='demo'?'На следующем экране можно выбрать учебный режим или проверку моделью.':'При проверке моделью будут отправлены новые запросы к ИИ.'} Прежняя история и решения специалиста сохраняются.`)}<div class="actions">${index>=0&&x.d.runs.at(-1)?.id===x.r.id?B('resume-run',action,'primary',`data-run="${x.r.id}"`):''}${A(`#rerun/${x.d.id}/${x.v.id}`,'Новая проверка с начала')}${A('#documents','К документам')}${A(`#report/${x.r.id}`,'Отчёт')}${A(`#run-details/${x.r.id}`,'Состав и ход проверки')}</div></div>`,'documents','Проверка не завершена');
 }
 function findingReviewSummaryHtml(finding) {
@@ -776,6 +778,10 @@ async function updateAnalysisStatus(){
   const next=await api('runs/'+encodeURIComponent(id)+'/status');
   if(!stillCurrent())return;
   const current=locate(id);if(!current||current.r.status!=='running')return;
+  if(next.pendingStep && !document.hidden) {
+   await api('runs/'+encodeURIComponent(id)+'/advance',{dispatchId:next.pendingStep});
+   if(!stillCurrent())return;
+  }
   (state.analysisSync??={})[id]={at:Date.now(),error:false};
   Object.assign(current.r,next.run||next);
   renderAnalysis(document.getElementById('app'),resultsPage(id));
@@ -837,7 +843,8 @@ document.addEventListener('change',event=>{const form=event.target.closest('#exp
 
 
 function documentProgress(r) {
- const p=r.documentProgress;if(!p)return '';
+ const p=r.documentProgress;
+ if(!p)return r.analysisMode==='whole' ? '<p class="muted">Анализ всего текста одним запросом.</p>' : '';
  const phase={summary:'Обзор частей',analysis:'Анализ частей',complete:'Все части проанализированы'}[p.phase]||p.phase;
  return `<p role="status">${esc(phase)} · ${p.completedParts}/${p.totalParts} частей · ${p.processedCharacters.toLocaleString('ru-RU')}/${p.totalCharacters.toLocaleString('ru-RU')} символов. Большой документ требует нескольких запросов; время зависит от модели. ${r.status!=='completed'?'Проверка ещё не завершена.':''}</p>`;
 }
