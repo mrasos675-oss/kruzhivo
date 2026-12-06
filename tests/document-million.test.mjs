@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { documentLengthError } from '../shared/document-limits.mjs';
-import { documentParts, partContext, assertInputCapacity } from '../server/long-document.mjs';
+import { documentParts, partContext, fitsInputCapacity, assertInputCapacity } from '../server/long-document.mjs';
 import { extractDocument } from '../server/document-upload.mjs';
 import { zipFiles } from '../server/files.mjs';
 import { pipeline } from '../server/engine.mjs';
@@ -28,6 +28,18 @@ test('explicit distant references bring exact target and incoming text',()=>{
  const parts=documentParts(text),first=partContext(text,parts,[0]),last=partContext(text,parts,[parts.length-1]);
  assert.match(first.document,/Срок составляет 10 дней/);assert.match(last.document,/Правило согласно пункту 9/);
  assert.throws(()=>assertInputCapacity('',{document:'x'.repeat(180001)}),/не обрезан/);
+});
+test('A linked part may be omitted to fit the request while the primary part remains intact',()=>{
+ const text='1. Правило согласно пункту 9.\n2. '+'Б'.repeat(70000)+'\n9. Срок составляет 10 дней.';
+ const parts=documentParts(text), documentOverview=[{part:3,summary:'О'.repeat(142000)}];
+ const fits=context=>fitsInputCapacity('',{documentOverview,...context});
+ assert.equal(fits(partContext(text,parts,[0])),false);
+ const limited=partContext(text,parts,[0],fits);
+ assert.ok(fits(limited));
+ assert.deepEqual(limited.partIndexes,[0]);
+ assert.deepEqual(limited.omittedPartIndexes,[2]);
+ assert.ok(limited.document.includes(parts[0].text));
+ assert.throws(()=>assertInputCapacity('',{documentOverview:[{summary:'О'.repeat(180000)}],...partContext(text,parts,[0],()=>false)}),/превышают бюджет/);
 });
 const emptyAnalysis=()=>({findings:[],coverage:CATALOG.factors.map(f=>({factorId:f.id,status:'none',note:'Проверено'})),limitations:[]});
 const response=payload=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify(payload)}}]}));

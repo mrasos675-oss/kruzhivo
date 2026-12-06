@@ -18,7 +18,7 @@ export function documentPlan(text) {
   return { hash: createHash('sha256').update(text).digest('hex'), totalCharacters: text.length,
     totalParts: documentParts(text).length, summaries: [], analyses: [], phase: 'summary', completedParts: 0, processedCharacters: 0 };
 }
-export function partContext(text, parts, indexes) {
+export function partContext(text, parts, indexes, fits) {
   const graph = buildProvisionGraph(text);
   const selected = new Set(indexes);
   const nodes = new Set(graph.nodes.filter(n => { if(!n.text)return false; const offset=text.indexOf(n.text); return indexes.some(i => offset < parts[i].end && offset+n.text.length > parts[i].start); }).map(n => n.id));
@@ -38,25 +38,46 @@ export function partContext(text, parts, indexes) {
       offset = text.indexOf(node.text, offset + 1);
     }
   }
-  const ordered = [...selected].sort((a,b) => a-b);
-  const ranges = [];
-  for (const index of ordered) {
-    const last = ranges.at(-1);
-    if (last && last.to + 1 === index) last.to = index;
-    else ranges.push({from:index,to:index});
+  const unresolvedReferences = graph.unresolved.filter(r => nodes.has(r.from));
+  function render(included) {
+    const ordered = [...included].sort((a,b) => a-b);
+    const ranges = [];
+    for (const index of ordered) {
+      const last = ranges.at(-1);
+      if (last && last.to + 1 === index) last.to = index;
+      else ranges.push({from:index,to:index});
+    }
+    const document = ranges.map(({from,to}) => {
+      const start = Math.max(0,parts[from].start-1000);
+      const end = Math.min(text.length,parts[to].end+1000);
+      const label = from === to ? `Часть ${from+1}` : `Части ${from+1}–${to+1}`;
+      return `\n[${label}, символы ${start+1}–${end}]\n` + text.slice(start,end);
+    }).join('\n');
+    const omitted = [...selected].filter(index => !included.has(index)).sort((a,b) => a-b);
+    return { document, partIndexes:ordered, unresolvedReferences, ...(omitted.length && { omittedPartIndexes:omitted }) };
   }
-  const document = ranges.map(({from,to}) => {
-    const start = Math.max(0,parts[from].start-1000);
-    const end = Math.min(text.length,parts[to].end+1000);
-    const label = from === to ? `Часть ${from+1}` : `Части ${from+1}–${to+1}`;
-    return `\n[${label}, символы ${start+1}–${end}]\n` + text.slice(start,end);
-  }).join('\n');
-  return { document, partIndexes: ordered,
-    unresolvedReferences: graph.unresolved.filter(r => nodes.has(r.from)) };
+
+  const full = render(selected);
+  if (!fits || fits(full)) return full;
+  const included = new Set(indexes);
+  let result = render(included);
+  const distance = index => Math.min(...indexes.map(primary => Math.abs(primary-index)));
+  const optional = (result.omittedPartIndexes || []).toSorted((a,b) => distance(a)-distance(b) || a-b);
+  for (const index of optional) {
+    included.add(index);
+    const candidate = render(included);
+    if (fits(candidate)) result = candidate;
+    else included.delete(index);
+  }
+  return result;
+}
+
+export function fitsInputCapacity(system, payload) {
+  return system.length + JSON.stringify(payload).length <= 180_000;
 }
 export function assertInputCapacity(system, payload) {
-  // Conservative input budget; model/provider rejection still leaves an incomplete run.
-  if (system.length + JSON.stringify(payload).length > 180_000) throw fail('Связанные части, источники и методика превышают бюджет одного запроса. Текст не обрезан, проверка не завершена. Уменьшите набор источников или уточните ссылки документа.', 422);
+  // A genuinely oversized required input must be reported before any provider request.
+  if (!fitsInputCapacity(system,payload)) throw fail('Связанные части, источники и методика превышают бюджет одного запроса. Текст не обрезан, проверка не завершена. Уменьшите набор источников или уточните ссылки документа.', 422);
 }
 export function mergeAnalyses(analyses) {
   const findings = [...new Map(analyses.flatMap(a => a.findings).map(f => [JSON.stringify([f.factorId,f.point,f.quote]),f])).values()];
