@@ -39,7 +39,7 @@ test('A transient dispatch error retries the same checkpoint',async()=>{
  assert.deepEqual(bodies,[{dispatchId:'checkpoint'},{dispatchId:'checkpoint'}]);
 });
 
-test('A hosting loop error waits for an explicit browser advance; completed checkpoints survive resumption',async()=>{
+test('Each agent starts on a separate request; failure or stale requests preserve completed checkpoints',async()=>{
  const master=randomBytes(32).toString('base64url'),session=newSession(master),blob=storage(),store=createCloudStore(session.id,master,blob);await store.initialize();
  const connection={provider:'deepseek',protocol:'chat-completions',baseUrl:'https://api.deepseek.com',model:'deepseek-chat',jsonMode:true};await store.setCredential('test-key',connection.model,connection);
  let calls=0,failEditor=true,block,unblock;const pending=[];let origin;
@@ -49,21 +49,13 @@ test('A hosting loop error waits for an explicit browser advance; completed chec
  else result={reviews:payload.findings.map(f=>({findingId:f.id,verdict:'supported',explanation:'Test',counterarguments:[],evidence:[],checks:{context:'Test',exception:'Test',applicability:'Test',freshness:'Test'},doubts:[]}))};
  return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify(result)}}]}));};
  const headers=()=>({'Content-Type':'application/json','x-kruzhivo-client':'1',Origin:origin,Cookie:session.cookie.split(';')[0]});
- let dispatches=0, firstDispatchId;
+ let dispatches=0;
  const sendStage=(id,dispatchId)=>fetch(base+'/api/runs/'+id+'/advance',{method:'POST',headers:headers(),body:JSON.stringify({dispatchId})});
  const dispatcher=async (id,dispatchId)=>{
   dispatches++;
-  if(dispatches===1)firstDispatchId=dispatchId;
-  if(dispatches===2){
-   const stale=await sendStage(id,firstDispatchId);
-   assert.equal(stale.status,200);
-   await stale.json();
-   throw Object.assign(Error('simulated Vercel loop protection'),{dispatchStatus:508});
-  }
   const r=await sendStage(id,dispatchId);
   assert.equal(r.status,202);
  };
-
  const server=http.createServer((req,res)=>createHostedHandler({getMaster:()=>master,getAdminToken:()=>null,authRequired:false,storage:blob,fetcher,getDispatcher:()=>dispatcher,schedule:p=>pending.push(p)})(req,res));
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+server.address().port;origin=base.replace('http:','https:');
  const post=async(path,body={})=>{const r=await fetch(base+'/api/'+path,{method:'POST',headers:headers(),body:JSON.stringify(body)});const data=await r.json();assert.equal(r.status,202,JSON.stringify(data));return data;};
@@ -79,9 +71,23 @@ test('A hosting loop error waits for an explicit browser advance; completed chec
  assert.ok(waiting.pendingStep);
  assert.equal((await status()).pendingStep,waiting.pendingStep);
  assert.equal(calls,1);
+ const stale=await sendStage(started.id,queuedId);
+ assert.equal(stale.status,200);await stale.json();
  await post('runs/'+started.id+'/advance',{dispatchId:waiting.pendingStep});
  for(let i=0;i<pending.length;i++)await pending[i];
- const failed=(await store.read()).documents.find(d=>d.id===doc.id).runs.at(-1);assert.equal(failed.status,'failed');assert.equal(failed.stages.analyst,'completed');assert.equal(failed.stages.reviewer,'completed');assert.equal(failed.stages.editor,'failed');assert.equal(dispatches,3);assert.equal(calls,3);
+ const checked=await status();
+ assert.equal(checked.stages.reviewer,'completed');
+ assert.notEqual(checked.pendingStep,waiting.pendingStep);
+ assert.equal(calls,2);
+ await post('runs/'+started.id+'/advance',{dispatchId:checked.pendingStep});
+ for(let i=0;i<pending.length;i++)await pending[i];
+ const failed=(await store.read()).documents.find(d=>d.id===doc.id).runs.at(-1);
+ assert.equal(failed.status,'failed');
+ assert.equal(failed.stages.analyst,'completed');
+ assert.equal(failed.stages.reviewer,'completed');
+ assert.equal(failed.stages.editor,'failed');
+ assert.equal(dispatches,1);
+ assert.equal(calls,3);
  const saved=JSON.stringify(failed);failEditor=false;const resumed=await post('runs/'+failed.id+'/resume');for(let i=0;i<pending.length;i++)await pending[i];
  const runs=(await store.read()).documents.find(d=>d.id===doc.id).runs;assert.equal(JSON.stringify(runs.find(r=>r.id===failed.id)),saved);assert.equal(runs.at(-1).id,resumed.id);assert.equal(runs.at(-1).status,'completed');assert.equal(calls,4);assert.equal(runs.at(-1).resumedFrom,failed.id);
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}

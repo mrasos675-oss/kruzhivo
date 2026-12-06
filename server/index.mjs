@@ -123,7 +123,9 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
     } catch { console.error('kruzhivo: could not prepare GitHub result'); }
   }
 
-  const queuedStage = () => ({ token:null, dispatchId:id(), expiresAt:Date.now()+90000 });
+  const queuedStage = (awaitBrowser = false) => ({
+    token:null, dispatchId:id(), awaitBrowser, expiresAt:Date.now()+(awaitBrowser ? stageLeaseMs : 90000),
+  });
 
   async function start(runId, runKey, permit, dispatchId) {
     const controller = new AbortController(); jobs.set(runId, controller);
@@ -195,25 +197,12 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       }, update);
       await store.change(db => { locate(db, runId).r.providerDiagnostics = diagnostics; });
       if(dispatchStep&&nextStage(r)){
-        nextExecution = queuedStage();
+        nextExecution = queuedStage(true);
         await store.change(db=>{
           const current=locate(db,runId).r;
           if(current.status!=='running'||current.execution?.token!==lease)throw fail('Запуск остановлен.',409);
           current.execution=nextExecution;
         });
-        try {
-          await dispatchStep(runId,nextExecution.dispatchId);
-        } catch (error) {
-          if (error.dispatchStatus !== 508) throw error;
-          await store.change(db=>{
-            const current=locate(db,runId).r;
-            const execution=current.execution;
-            if(current.status!=='running'||execution?.token!==null||execution.dispatchId!==nextExecution.dispatchId)return;
-            execution.awaitBrowser=true;
-            execution.expiresAt=Date.now()+stageLeaseMs;
-          });
-          if (hosted) console.info('kruzhivo: next stage awaits browser after hosting loop limit', { runId });
-        }
         pending=true;
         return;
       }
@@ -261,10 +250,17 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       if (newInvocation && dispatchStep) {
         try {
           await dispatchStep(runId,dispatchId);
-          return;
-        } catch {
-          console.warn('kruzhivo: stage dispatch failed; using current invocation', { runId });
+        } catch (error) {
+          if (hosted) console.warn('kruzhivo: first stage awaits browser', { runId, status:error.dispatchStatus || 0 });
+          await store.change(db=>{
+            const current=locate(db,runId).r;
+            const execution=current.execution;
+            if(current.status!=='running'||execution?.token!==null||execution.dispatchId!==dispatchId)return;
+            execution.awaitBrowser=true;
+            execution.expiresAt=Date.now()+stageLeaseMs;
+          });
         }
+        return;
       }
       await start(runId, key, permit, dispatchId);
     };
