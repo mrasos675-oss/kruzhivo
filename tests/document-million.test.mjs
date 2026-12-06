@@ -110,13 +110,13 @@ test('Polza DeepSeek uses direct answers for overviews and its normal settings f
   signal:AbortSignal.timeout(10000),fetcher:async(_url,opts)=>{
    const body=JSON.parse(opts.body);
    const payload=JSON.parse(body.messages.at(-1).content);
-   requests.push({summary:!!payload.task,reasoning:body.reasoning});
+   requests.push({summary:!!payload.task,reasoning:body.reasoning,stream:body.stream});
    return response(payload.task?{summary:'Краткий обзор.'}:emptyAnalysis());
   },
  };
  await pipeline(run,text,options,async()=>{});
  assert.deepEqual(requests.map(r=>r.reasoning),[{enabled:false},{enabled:false},undefined,undefined]);
- assert.ok(requests.every(r=>r.summary===!!r.reasoning));
+ assert.ok(requests.every(r=>r.summary===!!r.reasoning && r.stream===false));
  assert.equal(run.stages.analyst,'completed');
 });
 

@@ -132,7 +132,12 @@ export function validateEdits(raw, eligible) {
 
 export async function completion(system, payload, options) {
   const connection = normalizeConnection(options.connection || legacyConnection(options.model));
-  const { content, finishReason } = await requestProvider(connection, options.key, system, payload, { fetcher: options.fetcher, original: options.original, quickSummary: options.quickSummary, stream: connection.provider === 'polza', onAttempt: options.onAttempt, signal: AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(connection.provider === 'polza' ? 240000 : 120000)]) });
+  const polza = connection.provider === 'polza';
+  const signal = polza ? options.signal : AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(120000)]);
+  const { content, finishReason } = await requestProvider(connection, options.key, system, payload, {
+    fetcher: options.fetcher, original: options.original, quickSummary: options.quickSummary,
+    stream: polza, onAttempt: options.onAttempt, signal,
+  });
   if (typeof content === 'string' && options.key && content.includes(options.key)) throw fail('Ответ провайдера содержит недопустимые данные и не сохранён.', 502);
   const report = phase => options.onAttempt?.({ phase, at: new Date().toISOString() });
   report('response_received');
