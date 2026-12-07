@@ -140,6 +140,6 @@ export function roleAllowed(user,method,path){
  if(user.role==='expert'&&method==='GET'&&/^\/api\/sample-documents\/[a-z0-9-]+\.docx$/.test(path))return true;
  if(user.role==='expert'&&((method==='POST'&&path==='/api/examples')||(method==='PATCH'&&/^\/api\/examples\/[^/]+$/.test(path))))return true;
  if(user.role==='official')return !/\/expert-cases\/[^/]+\/(accept|start|draft|sign|new-draft)$/.test(path);
- if(method==='GET')return ['/api/bootstrap','/api/methodology','/api/expert-cases','/api/expert-cases/history'].includes(path)||/^\/api\/expert-cases\/[a-f0-9-]{36}(?:\/conclusions\/[0-9]+\.docx)?$/.test(path);
+ if(method==='GET')return ['/api/bootstrap','/api/methodology','/api/expert-cases','/api/expert-cases/history'].includes(path)||/^\/api\/expert-cases\/[a-f0-9-]{36}(?:\/(?:original|conclusions\/[0-9]+\.docx))?$/.test(path);
  return ['POST','PUT'].includes(method)&&/^\/api\/expert-cases\/[a-f0-9-]{36}\/(accept|start|messages|draft|sign|new-draft)$/.test(path);
 }

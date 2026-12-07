@@ -285,7 +285,127 @@ async function recoverGovernmentHeading(firstLine,image,recognize,modes) {
   }finally{crop.width=crop.height=0;}
 }
 
-async function retryPdfLines(data, image, recognize, modes, priorExamples, firstPage) {
+const fractionIntro=/(?:следующему\s+требованию|по\s+(?:следующей\s+)?формуле|требованию):$/iu;
+const formulaAlphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+(),.<>≤≥−-';
+
+function getInk(image,box){
+ const width=box.x1-box.x0,height=box.y1-box.y0;
+ const rgba=image.canvas.getContext('2d').getImageData(box.x0,box.y0,width,height).data;
+ return {width,height,rgba};
+}
+function formulaColumns(image,box){
+ const {width,height,rgba}=getInk(image,box);
+ return inkColumns(rgba,width,height,box.x0,box.y0);
+}
+function rowStrokes(image,box){
+ const {width,height,rgba}=getInk(image,box);
+ return Array.from({length:height},(_,y)=>{
+  let left=0,longest=null;
+  for(let x=0;x<=width;x++){
+   const index=(y*width+x)*4;
+   if(x<width&&rgba[index]<155&&rgba[index+3]>=100)continue;
+   if(x>left&&(!longest||x-left>longest.x1-longest.x0))longest={x0:left,x1:x};
+   left=x+1;
+  }
+  return longest;
+ });
+}
+
+function readFractionRule(image,box){
+ const width=box.x1-box.x0, height=box.y1-box.y0;
+ const rows=rowStrokes(image,box);
+ const candidates=rows.flatMap((stroke,y)=>stroke&&stroke.x1-stroke.x0>=width*0.45&&y>height*0.25&&y<height*0.74?[{...stroke,y}]:[]);
+ if(!candidates.length||candidates.length>4||candidates.at(-1).y-candidates[0].y!==candidates.length-1)return null;
+ const [{x0,x1,y}]=candidates;
+ return {x0:box.x0+x0,x1:box.x0+x1,y0:box.y0+y,y1:box.y0+candidates.at(-1).y+1};
+}
+
+function isDottedIndex(image,box,letter){
+ const height=box.y1-box.y0, letterHeight=letter.y1-letter.y0;
+ if(height>letterHeight*0.85||box.y0<letter.y0+letterHeight*0.25||box.y1<letter.y1+1)return false;
+ const rows=rowStrokes(image,box), gap=rows.findIndex(row=>!row);
+ return gap>0&&gap<=height*0.4&&rows.slice(gap+1).some(Boolean);
+}
+
+function comparisonOperator(image,box,ocr){
+ const rows=rowStrokes(image,box), width=box.x1-box.x0;
+ const gap=rows.findIndex(row=>!row);
+ if(gap<0)return /^[<>]$/u.test(ocr)?ocr:'';
+ const underline=rows.slice(gap).filter(Boolean);
+ if(gap<rows.length*0.48||underline.length>Math.ceil(width*0.25)||!underline.some(row=>row.x1-row.x0>=width*0.64))return '';
+ return '<≤'.includes(ocr)?'≤':'≥';
+}
+
+async function formulaText(image,box,recognize,modes,scale){
+ const width=box.x1-box.x0,height=box.y1-box.y0,border=12;
+ const canvas=document.createElement('canvas');
+ canvas.width=width*scale+border*2;canvas.height=height*scale+border*2;
+ try{
+  const ctx=canvas.getContext('2d');
+  ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.drawImage(image.canvas,box.x0,box.y0,width,height,border,border,width*scale,height*scale);
+  const {data}=await recognize(canvas,{tessedit_pageseg_mode:modes.SINGLE_LINE,tessedit_char_whitelist:formulaAlphabet});
+  return data.text.replace(/\s+/gu,'');
+ }finally{canvas.width=canvas.height=0;}
+}
+
+async function readSimpleFraction(image,first,second,recognize,modes){
+ const top=Math.max(0,first.y0-10),bottom=Math.min(image.height,second.y1+9);
+ const left=Math.max(0,Math.min(first.x0,second.x0)-10),right=Math.min(image.width,Math.max(first.x1,second.x1)+10);
+ if(bottom-top<44||bottom-top>155||right-left<120||right-left>image.width*0.38)return '';
+ const bar=readFractionRule(image,{x0:left,x1:right,y0:top,y1:bottom});
+ if(!bar||right-bar.x1<32)return '';
+ const above={x0:bar.x0,x1:bar.x1,y0:top,y1:bar.y0-2};
+ const below={x0:bar.x0-2,x1:bar.x1+2,y0:bar.y1+2,y1:bottom};
+ const rhs={x0:bar.x1+3,x1:right,y0:top,y1:bottom};
+ const numeratorInk=formulaColumns(image,above),denominatorInk=formulaColumns(image,below),rhsInk=formulaColumns(image,rhs);
+ if(numeratorInk.length!==2||denominatorInk.length<6||rhsInk.length<4||
+   !isDottedIndex(image,numeratorInk[1],numeratorInk[0])||!isDottedIndex(image,denominatorInk[2],denominatorInk[1]))return '';
+ const pattern=/^\(([A-Z])[,iIy]?((?:[+−-][A-Z]){1,5})\)$/u;
+ const lhsPattern=/^([A-Z])[,iIy]?$/u;
+ const rhsPattern=/^([<>≤≥])(\d+[,.]\d+)([,;]?)$/u;
+ const initialNumerator=(await formulaText(image,above,recognize,modes,2)).match(lhsPattern);
+ const [base,index]=numeratorInk;
+ const tightNumerator={x0:base.x0-2,x1:index.x1+2,y0:base.y0-2,y1:index.y1+2};
+ const numerator=initialNumerator||(await formulaText(image,tightNumerator,recognize,modes,3)).match(lhsPattern);
+ const denominator=(await formulaText(image,below,recognize,modes,2)).match(pattern);
+ const comparison=(await formulaText(image,rhs,recognize,modes,2)).match(rhsPattern);
+ if(!numerator||!denominator||!comparison||numerator[1]!==denominator[1])return '';
+ const denominatorAgain=(await formulaText(image,below,recognize,modes,3)).match(pattern);
+ const comparisonAgain=(await formulaText(image,rhs,recognize,modes,3)).match(rhsPattern);
+ if(!denominatorAgain||denominator[1]!==denominatorAgain[1]||denominator[2]!==denominatorAgain[2]||
+   !comparisonAgain||comparison[2]!==comparisonAgain[2]||'<≤'.includes(comparison[1])!=='<≤'.includes(comparisonAgain[1]))return '';
+ const sign=comparisonOperator(image,rhsInk[0],comparison[1]);
+ if(!sign)return '';
+ const indexed=numerator[1]+'_i';
+ const terms=denominator[2].replace(/([+−-])/gu,' $1 ');
+ return indexed+' / ('+indexed+terms+') '+sign+' '+comparison[2]+comparison[3];
+}
+
+async function restorePdfFractions(text,lines,image,recognize,modes) {
+ const edits=[];
+ let cursor=0;
+ for(const [index,line] of lines.entries()){
+  const lead=line.text.trim();
+  if(!fractionIntro.test(lead))continue;
+  const leadStart=text.indexOf(lead,cursor);
+  if(leadStart<0)continue;
+  const first=lines[index+1],second=lines[index+2];
+  if(!first||!second||!first.bbox||!second.bbox)continue;
+  const firstText=first.text.trim(),secondText=second.text.trim();
+  if(!firstText||!secondText||firstText.length>60||secondText.length>60||!/^\(/u.test(secondText))continue;
+  const start=text.indexOf(firstText,leadStart+lead.length);
+  const middle=start+firstText.length, end=text.indexOf(secondText,middle);
+  if(start<0||end<0||!/^\s+$/u.test(text.slice(leadStart+lead.length,start))||!/^\s+$/u.test(text.slice(middle,end)))continue;
+  cursor=end+secondText.length;
+  const replacement=await readSimpleFraction(image,first.bbox,second.bbox,recognize,modes);
+  if(replacement)edits.push({start,end:cursor,replacement});
+  if(edits.length>=3)break;
+ }
+ return replaceRanges(text,edits);
+}
+
+async function retryPdfLines(data, image, recognize, modes, priorExamples, firstPage, recognizeFormula) {
   const lines=(data.blocks||[]).flatMap(block=>block.paragraphs.flatMap(paragraph=>paragraph.lines));
   const examples=readPageExamples(lines,image.canvas,priorExamples);
   let end=0, lineRetries=0, digitRetries=0;
@@ -361,7 +481,7 @@ async function retryPdfLines(data, image, recognize, modes, priorExamples, first
     text=text.replace(/(Правительство Российской Федерации\s+п)[ \t]+(остановляет:)/gu,'$1$2');
   }
   if(missingHeading)text=(await recoverGovernmentHeading(firstLine,image,recognize,modes))+text;
-  return text;
+  try{return await restorePdfFractions(text,lines,image,recognizeFormula,modes);}catch{return text;}
 }
 
 async function openPdf(bytes) {
@@ -420,7 +540,7 @@ export async function recognizeScans(bytes, filename, items, progress) {
   const pdf = /\.pdf$/i.test(filename);
   const source = pdf ? await openPdf(bytes) : await openDocx(bytes, items);
   const priorExamples={letter:[],digit6:[],digit0:[]};
-  let primary, secondary, retryUnavailable=false;
+  let primary, secondary, formulaWorker, retryUnavailable=false;
   try {
     const { default: Tesseract } = await import('/scan-assets/tesseract.mjs');
     try { primary=await startWorker(Tesseract,['rus','eng']); }
@@ -438,7 +558,10 @@ export async function recognizeScans(bytes, filename, items, progress) {
             text=await retryPdfLines(data,image,async(...args)=>{
               secondary??=await startWorker(Tesseract,'rus');
               return secondary.recognize(...args);
-            },Tesseract.PSM,priorExamples,item===1);
+            },Tesseract.PSM,priorExamples,item===1,async(...args)=>{
+              formulaWorker??=await startWorker(Tesseract,'eng');
+              return formulaWorker.recognize(...args);
+            });
           }catch{retryUnavailable=true;}
         }
         texts.push(text.trim());
@@ -448,7 +571,7 @@ export async function recognizeScans(bytes, filename, items, progress) {
     }
     return texts;
   } finally {
-    try { await Promise.all([primary?.worker.terminate(),secondary?.worker.terminate()]); }
+    try { await Promise.all([primary?.worker.terminate(),secondary?.worker.terminate(),formulaWorker?.worker.terminate()]); }
     finally { await source.close(); }
   }
 }

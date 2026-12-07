@@ -1,3 +1,4 @@
+import { NPA_TITLE_LIMIT } from '../public/npa-intake.js';
 import { scanAssets } from './scan-assets.mjs';
 import { originalSupport, pdfReading } from '../public/document-transfer.js';
 import { documentLengthError } from '../shared/document-limits.mjs';
@@ -22,6 +23,8 @@ import { extractDocx, fail, reportDocx, zipFiles, xmlEscape } from './files.mjs'
 import { methodology, policySnapshot } from './transparency.mjs';
 import { createExpertReview, expertDocx } from './expert-review.mjs';
 import { pipeline } from './engine.mjs';
+import { Readable } from 'node:stream';
+import { pipeline as streamFile } from 'node:stream/promises';
 import { proposalForDecision, isArchived } from '../shared/review.mjs';
 import { createOriginals } from './originals.mjs';
 import { PROVIDERS, PROTOCOLS, legacyConnection, emptyConnection, normalizeConnection, requestProvider, sameDestination } from './providers.mjs';
@@ -64,13 +67,31 @@ export function finishInterrupted(run, status, message) {
 }
 const json = (res, status, data) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); };
 
-export async function createApp({ dataDir = process.env.DATA_DIR || join(root, 'data'), initialKey = process.env.LLM_API_KEY || process.env.DEEPSEEK_API_KEY || '', initialModel = process.env.LLM_MODEL || process.env.DEEPSEEK_MODEL || 'deepseek-flash', initialConnection, fetcher, store: suppliedStore, originals: suppliedOriginals, hosted = false, pilotMode = false, trainingReader = false, queueExpert = null, credentials, access, schedule, dispatchStep, origin, reviewStore, sourceLibrary, actorId = 'local-demo', account, experts = [], bootstrapState, storageInfo = null, history = null, requestStartedAt, backgroundCredential = null } = {}) {
+async function sendDocumentFile(req,res,url,bytes,version,textName=null){
+  const original=version.original, extension=textName?'txt':originalExtension(original);
+  async function* chunks(start,end){for(let pos=start;pos<=end;pos+=65536)yield bytes.subarray(pos,Math.min(end+1,pos+65536));}
+  if(!textName&&extension==='pdf'&&url.searchParams.get('inline')==='1'){
+    // A PDF viewer can request each byte range independently, including from the final page.
+    const range=req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+    const start=range?Number(range[1]):0, end=range?.[2]?Math.min(Number(range[2]),bytes.length-1):bytes.length-1;
+    if(start>end||start>=bytes.length){res.writeHead(416,{'Content-Range':'bytes */'+bytes.length});return res.end();}
+    res.writeHead(range?206:200,{'Content-Type':'application/pdf','Content-Disposition':'inline','Cache-Control':'private, no-store','Accept-Ranges':'bytes',...(range&&{'Content-Range':'bytes '+start+'-'+end+'/'+bytes.length})});
+    return streamFile(Readable.from(chunks(start,end)),res);
+  }
+  const name=textName||original.fileName;
+  res.writeHead(200,{'Content-Type':textName?'text/plain; charset=utf-8':documentTypes[extension],
+    'Content-Disposition':`attachment; filename="document-v${version.number}.${extension}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+    'Cache-Control':'private, no-store'});
+  return textName?res.end(bytes):streamFile(Readable.from(chunks(0,bytes.length-1)),res);
+}
+
+export async function createApp({ dataDir = process.env.DATA_DIR || join(root, 'data'), initialKey = process.env.LLM_API_KEY || process.env.DEEPSEEK_API_KEY || '', initialModel = process.env.LLM_MODEL || process.env.DEEPSEEK_MODEL || 'deepseek-flash', initialConnection, fetcher, store: suppliedStore, originals: suppliedOriginals, hosted = false, pilotMode = false, trainingReader = false, queueExpert = null, credentials, access, schedule, dispatchStep, origin, reviewStore, sourceLibrary, actorId = 'local-demo', account, experts = [], workspace = null, expertOwnerFiles, bootstrapState, storageInfo = null, history = null, requestStartedAt, backgroundCredential = null } = {}) {
   const store = suppliedStore || await createStore(dataDir); const originals = suppliedOriginals || await createOriginals(dataDir); let apiKey = initialKey;
   const envConnection = process.env.LLM_PROVIDER ? { provider: process.env.LLM_PROVIDER, baseUrl: process.env.LLM_BASE_URL, protocol: process.env.LLM_PROTOCOL || 'chat-completions', model: process.env.LLM_MODEL || '', jsonMode: process.env.LLM_JSON_MODE !== 'false' } : null;
   let connection = normalizeConnection(initialConnection || (!hosted && envConnection) || (initialKey ? legacyConnection(initialModel) : emptyConnection()), { allowEmptyModel: true }); const jobs = new Map();
   // An interrupted process never leaves a run looking as if it were still running.
   if (!hosted) await store.change(db => { for (const d of db.documents) for (const r of d.runs) if (r.status === 'running') { finishInterrupted(r, 'failed', 'Сервер перезапущен. Создайте новый запуск.'); } });
-  const expertReview=createExpertReview(reviewStore||store,actorId,{trainingReader});
+  const expertReview=createExpertReview(reviewStore||store,actorId,{trainingReader,workspace,ownerFiles:expertOwnerFiles||(()=>({store,originals}))});
   const queueOptions = queueExpert && {
     expertId: 'account:' + queueExpert.id,
     profile: { name: 'Общий кабинет эксперта', registryNumber: 'Аккредитация не проверена автоматически', accountId: queueExpert.id, username: queueExpert.username },
@@ -326,9 +347,13 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
           expertId:chosen?'account:'+chosen.id:null,profile,comment:b.comment,requestedBy:account?.displayName||'Специалист'
         }));
       }
-      const expertMatch=p.match(/^\/api\/expert-cases\/([a-f0-9-]{36})(?:\/(accept|invite|start|messages|draft|sign|new-draft|conclusions\/([0-9]+)\.docx))?$/);
+      const expertMatch=p.match(/^\/api\/expert-cases\/([a-f0-9-]{36})(?:\/(accept|invite|start|messages|draft|sign|new-draft|original|conclusions\/([0-9]+)\.docx))?$/);
       if(expertMatch){const [,caseId,action,number]=expertMatch;
         if(req.method==='GET'&&!action)return json(res,200,await expertReview.get(caseId));
+        if(req.method==='GET'&&action==='original'){
+          const {version,bytes}=await expertReview.readOriginal(caseId);
+          return sendDocumentFile(req,res,url,bytes,version);
+        }
         if(req.method==='GET'&&number){const c=await expertReview.get(caseId),bytes=expertDocx(c,Number(number));res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','Content-Disposition':expertConclusionDisposition(c,number)});return res.end(bytes);}
         if(req.method==='POST'||req.method==='PUT'){const b=await jsonBody(req);const result=action==='accept'?await expertReview.accept(caseId,b.token,account?{...b.profile,name:account.displayName,accountId:account.id,username:account.username}:b.profile):action==='invite'?await expertReview.invite(caseId):action==='start'?await expertReview.start(caseId):action==='messages'?await expertReview.message(caseId,b.text):action==='draft'?await expertReview.save(caseId,b.text,b.revision,!!history):action==='sign'?await expertReview.sign(caseId,b.revision,!!history,b.text):action==='new-draft'?await expertReview.newDraft(caseId):null;if(result){
           if(result.history){
@@ -402,8 +427,9 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         if (b.kind !== undefined && !documentKinds.includes(b.kind)) throw fail('Выберите допустимый вид документа.', 400);
         if (b.level && !['Федеральный','Региональный','Муниципальный','Локальный'].includes(b.level)) throw fail('Выберите допустимый уровень НПА.',400);
         const metadata = b.source || 'region' in b || 'municipality' in b ? npaMetadata(b) : null;
+        v.npaSource=metadata?.source??null;
         const territory = metadata ? [metadata.region, metadata.municipality].filter(Boolean).join(', ') : optional(b.territory, 200);
-        const d = { id: id(), ...(metadata && { npaMetadata: metadata }), kind: b.kind || null, level: b.level || null, territory: territory || null, name: string(b.name, 500, 'Название'), sample: b.text===SAMPLE_TEXT||b.text===CLEAN_TEXT||b.text?.includes('УЧЕБНЫЙ ПРИМЕР. Не является действующим нормативным правовым актом.')===true, createdAt: now(), versions: [v], runs: [] };
+        const d = { id: id(), ...(metadata && { npaMetadata: metadata }), kind: b.kind || null, level: b.level || null, territory: territory || null, name: string(b.name, NPA_TITLE_LIMIT, 'Название'), sample: b.text===SAMPLE_TEXT||b.text===CLEAN_TEXT||b.text?.includes('УЧЕБНЫЙ ПРИМЕР. Не является действующим нормативным правовым актом.')===true, createdAt: now(), versions: [v], runs: [] };
         if (b.transferMode !== undefined && !['original','text'].includes(b.transferMode)) throw fail('Выберите способ передачи документа.',400);
         if (b.transferMode === 'original' && !b.uploadId) throw fail('Для передачи оригинала загрузите файл.',400);
         if (b.transferMode === 'original') { const entry = await originals.prepared(b.uploadId); const support = originalSupport(connection, entry.fileName); if (!support.supported) throw fail(support.message,400); }
@@ -429,7 +455,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         if (b.transferMode === 'original') { const entry = await originals.prepared(b.uploadId); const support = originalSupport(connection, entry.fileName); if (!support.supported) throw fail(support.message,400); }
         v.transferMode = b.transferMode || 'text';
         await originals.attach(b.uploadId, v);
-        try { await store.change(db => { const d = findDoc(db, m[1]); v.number = d.versions.length + 1; d.versions.push(v); }); } catch (error) { await originals.discard(v); throw error; }
+        try { await store.change(db => { const d = findDoc(db, m[1]); v.number = d.versions.length + 1; v.npaSource=d.npaMetadata?.source??null; d.versions.push(v); }); } catch (error) { await originals.discard(v); throw error; }
         return json(res, 201, { id: v.id });
       }
       m = p.match(/^\/api\/documents\/([^/]+)\/versions\/([^/]+)\/(original|text)$/);
@@ -438,21 +464,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         if (!v) throw fail('Версия не найдена.', 404);
         const original = m[3] === 'original';
         const bytes = original ? await originals.read(v) : Buffer.from(v.text);
-        const name = original ? v.original.fileName : d.name + '-v' + v.number + '.txt';
-        if (original && v.original.extension === 'pdf' && url.searchParams.get('inline') === '1') {
-          // A PDF viewer can request each byte range independently, including from the final page.
-          const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
-          const start = range ? Number(range[1]) : 0;
-          const end = range?.[2] ? Math.min(Number(range[2]),bytes.length-1) : bytes.length-1;
-          if (start > end || start >= bytes.length) { res.writeHead(416,{'Content-Range':'bytes */'+bytes.length}); return res.end(); }
-          res.writeHead(range?206:200,{'Content-Type':'application/pdf','Content-Disposition':'inline','Cache-Control':'private, no-store','Accept-Ranges':'bytes',...(range && {'Content-Range':'bytes '+start+'-'+end+'/'+bytes.length})});
-          const {Readable}=await import('node:stream');
-          const {pipeline}=await import('node:stream/promises');
-          async function* chunks(){for(let pos=start;pos<=end;pos+=65536)yield bytes.subarray(pos,Math.min(end+1,pos+65536));}
-          return await pipeline(Readable.from(chunks()),res);
-        }
-        res.writeHead(200, { 'Content-Type': original ? documentTypes[originalExtension(v.original)] : 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="document-v${v.number}.${original ? originalExtension(v.original) : 'txt'}"; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'no-store' });
-        return res.end(bytes);
+        return sendDocumentFile(req,res,url,bytes,v,original?null:d.name+'-v'+v.number+'.txt');
       }
       m = p.match(/^\/api\/documents\/([^/]+)\/runs$/);
       if (req.method === 'POST' && m) {
