@@ -193,14 +193,15 @@ function provisionPage(id,nodeId){
  const {r}=x;return shell(head('Пункт '+n.number,meta(x))+A('#graph/'+id,'← Назад к графу','compact')+'<section class="quote"><h2>п. '+esc(n.number)+'</h2><p class="provision-text">'+esc(n.text)+'</p></section><div class="actions">'+r.findings.map((f,i)=>n.findingIds.includes(f.id)?A('#run/'+id+'/'+i,'Замечание '+(i+1)+': '+esc(titleOf(f))):'').join('')+'</div>','documents','Пункт документа');
 }
 
-const pendingExpertTransfers = new Set();
+const pendingExpertTransfers = new Map();
 
 function expertRequestAction(r, expertCase=(state.expertCases||[]).find(item=>item.runId===r.id)) {
  const caseId=expertCase?.id||r.expertCaseId;
  if(caseId)return '<span class="status">Передано эксперту</span>'+A('#expert-case/'+caseId,'Открыть дело');
- const pending=pendingExpertTransfers.has(r.id);
- const retry=B('expert-create',pending?'Повторить передачу':'Передать эксперту','',`data-run="${r.id}" ${r.status!=='completed'||r.findings.some(f=>!['confirmed','modified','rejected'].includes(f.decision?.status)||!hasSavedDecision(f))?'disabled title="Сохраните решение по каждому замечанию"':''}`);
- if(!pending)return retry;
+ const transferStatus=pendingExpertTransfers.get(r.id);
+ if(transferStatus==='checking')return '<span class="muted" role="status">Проверяем, появилось ли дело у эксперта…</span>';
+ const retry=B('expert-create',transferStatus?'Повторить передачу':'Передать эксперту','',`data-run="${r.id}" ${r.status!=='completed'||r.findings.some(f=>!['confirmed','modified','rejected'].includes(f.decision?.status)||!hasSavedDecision(f))?'disabled title="Сохраните решение по каждому замечанию"':''}`);
+ if(!transferStatus)return retry;
  return '<span class="muted" role="status">Передача пока не подтверждена.</span>'+B('expert-check-transfer','Проверить статус передачи','',`data-run="${r.id}"`)+retry;
 }
 
@@ -221,7 +222,7 @@ function resultsPage(id) {
  const filter=state.findingFilter?.runId===id?state.findingFilter.status:'all';
  const expertCase=(state.expertCases||[]).find(item=>item.runId===r.id);
  const expertStatus=({waiting:'Ожидает эксперта',reviewing:'На проверке у эксперта',confirmed:'Получено заключение эксперта'})[expertCase?.status]
-   || (r.expertCaseId?'Передано эксперту':pendingExpertTransfers.has(r.id)?'Передача подтверждается':'Не запрошено');
+   || (r.expertCaseId?'Передано эксперту':({checking:'Проверяем передачу',pending:'Передача пока не подтверждена'})[pendingExpertTransfers.get(r.id)]||'Не запрошено');
  const filters=[
    ['all','Все замечания',total],
    ['pending','Не рассмотрены',c.pending],
@@ -552,24 +553,21 @@ function confirmExpertTransfer(runId, caseId) {
 
 async function checkExpertTransfer(runId, delays=[0]) {
  const token=currentToken(), accountId=state.account?.id;
- pendingExpertTransfers.add(runId);
+ pendingExpertTransfers.set(runId,'checking');
  render();
- toast('Проверяем, появилось ли дело у эксперта…');
  for(const delay of delays){
    if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
-   if(state.account?.id!==accountId)return;
+   if(state.account?.id!==accountId)break;
    try{await refreshExpertCases();}catch{continue;}
-   if(state.account?.id!==accountId)return;
+   if(state.account?.id!==accountId)break;
    const expertCase=state.expertCases.find(item=>item.runId===runId&&item.role==='official');
    if(!expertCase)continue;
    confirmExpertTransfer(runId,expertCase.id);
    if(currentToken()===token)go('expert-case/'+expertCase.id);
    return;
  }
- if(currentToken()===token&&state.account?.id===accountId){
-   render();
-   toast('Передача пока не подтверждена. Проверьте статус ещё раз.');
- }
+ pendingExpertTransfers.set(runId,'pending');
+ if(currentToken()===token&&state.account?.id===accountId)render();
 }
 
 async function submitExpertTransfer(payload) {

@@ -8,11 +8,11 @@ const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
 function client({postError, reads, result}) {
  const run={id:'run-1',status:'completed',findings:[]};
  const state={account:{id:'official-1'},expertCases:[]};
- const calls=[], messages=[];
+ const calls=[], states=[];
  const context=vm.createContext({
-   state, run, pendingExpertTransfers:new Set(),
+   state, run, pendingExpertTransfers:new Map(),
    locate:()=>({r:run}), currentToken:()=>`results/${run.id}`,
-   $:()=>null, closeModal:()=>{}, render:()=>{}, toast:message=>messages.push(message),
+   $:()=>null, closeModal:()=>{}, render:()=>states.push(context.expertRequestAction(run)),
    go:token=>calls.push(token), showExpertInvitation:invitation=>calls.push(invitation.token),
    setTimeout:callback=>callback(),
    A:(href,label)=>`${label} ${href}`, B:(action,label)=>`${action} ${label}`,
@@ -30,11 +30,11 @@ function client({postError, reads, result}) {
  });
  vm.runInContext(source.slice(source.indexOf('function confirmExpertTransfer('),source.indexOf('async function refreshExpertCases(')),context);
  vm.runInContext(source.slice(source.indexOf('function expertRequestAction('),source.indexOf('function expertVersionNotice(')),context);
- return {context, calls, messages, run};
+ return {context, calls, states, run};
 }
 
 test('A lost transfer response opens the saved case without another POST',async()=>{
- const {context,calls,messages,run}=client({postError:new Error('timeout'),reads:[
+ const {context,calls,states,run}=client({postError:new Error('timeout'),reads:[
    [{runId:'other-run',id:'other-case',role:'official'}],
    new Error('Temporary read failure'),
    [{runId:'run-1',id:'case-1',role:'official'}]
@@ -43,7 +43,7 @@ test('A lost transfer response opens the saved case without another POST',async(
  assert.deepEqual(calls,[['expert-cases',run.id],'list','list','list','expert-case/case-1']);
  assert.equal(run.expertCaseId,'case-1');
  assert.match(context.expertRequestAction(run),/Открыть дело/);
- assert.match(messages[0],/Проверяем/);
+ assert.match(states[0],/Проверяем, появилось ли дело у эксперта/);
 });
 
 test('An unknown transfer keeps the status check available until the case appears',async()=>{
