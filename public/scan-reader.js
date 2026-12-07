@@ -1,4 +1,4 @@
-import { raisedNumberMarkerOffsets } from './document-transfer.js';
+import { quotedSubparagraphDigits, raisedNumberMarkerOffsets } from './document-transfer.js';
 
 const assets = '/scan-assets/';
 const lookalikes = { A:'А', B:'В', C:'С', E:'Е', H:'Н', K:'К', M:'М', O:'О', P:'Р', T:'Т', X:'Х', Y:'У' };
@@ -89,8 +89,124 @@ async function readRaisedDigit(image, box, recognize, modes) {
   return confirmedRaisedDigit(readings);
 }
 
-async function retryPdfLines(data, image, recognize, modes) {
+function inkColumns(rgba, width, height, left, top) {
+  const regions=[];
+  let region=null;
+  for(let x=0;x<width;x++){
+    let first=height,last=-1,ink=0;
+    for(let y=0;y<height;y++){
+      const index=(y*width+x)*4;
+      if(rgba[index]>=155||rgba[index+3]<100)continue;
+      first=Math.min(first,y);
+      last=y;
+      ink++;
+    }
+    if(!ink){region=null;continue;}
+    if(!region){
+      region={x0:left+x,x1:left+x+1,y0:top+first,y1:top+last+1,ink};
+      regions.push(region);
+      continue;
+    }
+    region.x1=left+x+1;
+    region.y0=Math.min(region.y0,top+first);
+    region.y1=Math.max(region.y1,top+last+1);
+    region.ink+=ink;
+  }
+  return regions.filter(box=>box.ink>=4);
+}
+
+export function dottedSuperscriptBoxes(regions, baseHeight) {
+  if(regions.length!==4)return null;
+  const [base,first,dot,last]=regions;
+  const height=Math.min(first.y1-first.y0,last.y1-last.y0);
+  const ceiling=Math.max(first.y0,last.y0);
+  const baseline=Math.max(first.y1,last.y1);
+  if(height<baseHeight*0.35 || height>baseHeight*0.79 || baseline>base.y1-baseHeight*0.29 ||
+    Math.abs(first.y0-last.y0)>height*0.18 || Math.abs(first.y1-last.y1)>height*0.18 ||
+    dot.y0<ceiling+height*0.55 || dot.y1-dot.y0>height*0.28 || dot.x1-dot.x0>height*0.28 ||
+    first.x0-base.x1>baseHeight*0.4 || dot.x0-first.x1>height*0.55 || last.x0-dot.x1>height*0.55)return null;
+  return [first,last];
+}
+
+async function readDottedSuperscript(image, previous, symbol, nextX, recognize, modes) {
+  if(!/^[0-9]$/.test(previous?.text)||!previous.bbox||!symbol.bbox)return '';
+  const base=previous.bbox, mark=symbol.bbox, height=base.y1-base.y0;
+  if(height<8 || mark.y0>base.y0 || mark.y1>base.y1-height*0.29)return '';
+  const left=base.x0, top=Math.max(0,mark.y0-2);
+  const right=Math.min(image.width,nextX,mark.x1+Math.ceil(height*0.42));
+  if(left<0||right<=left||base.y1>image.height||base.y1<=top)return '';
+  const width=right-left, rows=base.y1-top;
+  const rgba=image.canvas.getContext('2d').getImageData(left,top,width,rows).data;
+  const regions=inkColumns(rgba,width,rows,left,top);
+  if(regions.at(-1)?.x1>=right)return '';
+  const boxes=dottedSuperscriptBoxes(regions,height);
+  if(!boxes)return '';
+  const first=await readRaisedDigit(image,boxes[0],recognize,modes);
+  if(!first)return '';
+  const last=await readRaisedDigit(image,boxes[1],recognize,modes);
+  return last?first+'.'+last:'';
+}
+
+function glyphImage(canvas, symbol) {
+  const box=symbol.bbox;
+  if(!box)return null;
+  const width=box.x1-box.x0, height=box.y1-box.y0;
+  if(width<2||height<2||box.x0<0||box.y0<0||box.x1>canvas.width||box.y1>canvas.height)return null;
+  const crop=document.createElement('canvas');
+  crop.width=20;
+  crop.height=24;
+  try{
+    const ctx=crop.getContext('2d',{willReadFrequently:true});
+    ctx.fillStyle='white';
+    ctx.fillRect(0,0,crop.width,crop.height);
+    ctx.drawImage(canvas,box.x0,box.y0,width,height,0,0,crop.width,crop.height);
+    const rgba=ctx.getImageData(0,0,crop.width,crop.height).data;
+    const pixels=Uint8Array.from({length:crop.width*crop.height},(_,index)=>rgba[index*4]<155?1:0);
+    return {pixels,height,ratio:width/height};
+  }finally{crop.width=crop.height=0;}
+}
+
+export function matchesSubparagraphLetter(glyph, letterExamples, digitExamples) {
+  if(!glyph)return false;
+  function closest(examples){
+    let best=Infinity;
+    for(const example of examples){
+      if(Math.abs(example.height-glyph.height)>glyph.height*0.15)continue;
+      let different=0;
+      for(let index=0;index<glyph.pixels.length;index++){
+        if(glyph.pixels[index]!==example.pixels[index])different++;
+      }
+      best=Math.min(best,different/glyph.pixels.length+0.4*Math.abs(example.ratio-glyph.ratio));
+    }
+    return best;
+  }
+  const letterDistance=closest(letterExamples), digitDistance=closest(digitExamples);
+  return Number.isFinite(digitDistance)&&letterDistance<=0.075&&digitDistance-letterDistance>=0.065;
+}
+
+function readPageExamples(lines, canvas, priorExamples) {
+  const examples={letter:[],digit:[]};
+  for(const {text,symbols} of lines.flatMap(line=>line.words||[])){
+    const kind=/^[а-яё]{3,}$/iu.test(text)?'letter':/^[("«№]*[0-9]{2,}[).,;:"»]*$/u.test(text)?'digit':'';
+    if(!kind || examples[kind].length>=50 || !symbols)continue;
+    for(const symbol of symbols){
+      if(symbol.confidence<92 || symbol.text!==(kind==='letter'?'б':'6'))continue;
+      const shape=glyphImage(canvas,symbol);
+      if(shape)examples[kind].push(shape);
+    }
+  }
+  const comparison={
+    letter:examples.letter.length?examples.letter:priorExamples.letter,
+    digit:examples.digit.length?examples.digit:priorExamples.digit,
+  };
+  priorExamples.letter=[...examples.letter,...priorExamples.letter].slice(0,75);
+  priorExamples.digit=[...examples.digit,...priorExamples.digit].slice(0,75);
+  return comparison;
+}
+
+async function retryPdfLines(data, image, recognize, modes, priorExamples) {
   const lines=(data.blocks||[]).flatMap(block=>block.paragraphs.flatMap(paragraph=>paragraph.lines));
+  const examples=readPageExamples(lines,image.canvas,priorExamples);
   let end=0, lineRetries=0, digitRetries=0;
   const edits=[];
   for(const {text,bbox,words} of lines){
@@ -99,23 +215,27 @@ async function retryPdfLines(data, image, recognize, modes) {
     if(at<0)continue;
     end=at+line.length;
     const lineEdits=[];
-    if(digitRetries<12){
-      const markers=new Set(raisedNumberMarkerOffsets(line));
-      let offset=0;
-      for(const word of markers.size ? words || [] : []){
-        const position=line.indexOf(word.text,offset);
-        if(position<0)continue;
-        offset=position+word.text.length;
-        if(!word.symbols || word.symbols.map(symbol=>symbol.text).join('')!==word.text)continue;
-        for(const [index,symbol] of word.symbols.entries()){
-          const marker=position+index;
-          if(!markers.has(marker)||digitRetries>=12)continue;
-          const box=raisedDigitBox(word.symbols[index-1],symbol);
-          if(!box)continue;
-          digitRetries++;
-          const digit=await readRaisedDigit(image,box,recognize,modes);
-          if(digit)lineEdits.push({start:marker,end:marker+1,replacement:digit});
+    const markers=new Set(digitRetries<12?raisedNumberMarkerOffsets(line):[]);
+    const letters=new Set(quotedSubparagraphDigits(line).filter(({digit})=>digit==='6').map(({at})=>at));
+    let offset=0;
+    for(const [wordIndex,word] of (markers.size||letters.size ? words||[] : []).entries()){
+      const position=line.indexOf(word.text,offset);
+      if(position<0)continue;
+      offset=position+word.text.length;
+      if(!word.symbols || word.symbols.map(symbol=>symbol.text).join('')!==word.text)continue;
+      for(const [index,symbol] of word.symbols.entries()){
+        const marker=position+index;
+        if(letters.has(marker)&&matchesSubparagraphLetter(glyphImage(image.canvas,symbol),examples.letter,examples.digit)){
+          lineEdits.push({start:marker,end:marker+1,replacement:'б'});
         }
+        if(!markers.has(marker)||digitRetries>=12)continue;
+        const previous=word.symbols[index-1];
+        const box=raisedDigitBox(previous,symbol);
+        digitRetries++;
+        const nextX=word.symbols[index+1]?.bbox?.x0??words[wordIndex+1]?.bbox?.x0??image.width;
+        const reading=box?await readRaisedDigit(image,box,recognize,modes):
+          await readDottedSuperscript(image,previous,symbol,nextX,recognize,modes);
+        if(reading)lineEdits.push({start:marker,end:marker+1,replacement:reading});
       }
     }
     if(lineRetries<4&&suspectWords(line,tokens(line)).length){
@@ -187,6 +307,7 @@ export async function recognizeScans(bytes, filename, items, progress, { retryRu
   const pdf = /\.pdf$/i.test(filename);
   const source = pdf ? await openPdf(bytes) : await openDocx(bytes, items);
   const refine=pdf&&retryRussianPdfLines;
+  const priorExamples={letter:[],digit:[]};
   let primary, secondary, retryUnavailable=false;
   try {
     const { default: Tesseract } = await import('/scan-assets/tesseract.mjs');
@@ -205,7 +326,7 @@ export async function recognizeScans(bytes, filename, items, progress, { retryRu
             text=await retryPdfLines(data,image,async(...args)=>{
               secondary??=await startWorker(Tesseract,'rus');
               return secondary.recognize(...args);
-            },Tesseract.PSM);
+            },Tesseract.PSM,priorExamples);
           }catch{retryUnavailable=true;}
         }
         texts.push(text.trim());

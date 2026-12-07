@@ -25,7 +25,11 @@ export function pdfReading(pages) {
 }
 
 const raisedNumberMarker = /(?<![\p{L}\p{N}])(?:стать(?:я|и|е|ю|ёй)|(?:под)?пункт(?:а|е|у|ом)?)\s*№?\s*\d+(?:[.-]\d+)*[?!°](?=\s|[,.;:)]|$)|^\s*\d+[?!°](?=[.\s]|$)/gimu;
-const ambiguousLetter = /(?<![\p{L}\p{N}])подпункт(?:а|е|у|ом)?\s*["«„“]\d["»”]/iu;
+const ambiguousLetter = /(?<![\p{L}\p{N}])подпункт(?:а|е|у|ом|ы|ами|ах|ов)?\s*["«„“](\d)["»”]/giu;
+
+export function quotedSubparagraphDigits(text) {
+  return [...text.matchAll(ambiguousLetter)].map(match=>({at:match.index+match[0].length-2,digit:match[1]}));
+}
 
 export function raisedNumberMarkerOffsets(text) {
   return [...text.matchAll(raisedNumberMarker)].map(match=>match.index+match[0].length-1);
@@ -35,6 +39,6 @@ export function pdfReferencePages(text,pages) {
   return (pages||[]).flatMap((page,index)=>{
     if(!page.ocr)return [];
     const content=text.slice(page.start,page.end);
-    return raisedNumberMarkerOffsets(content).length||ambiguousLetter.test(content)?[index+1]:[];
+    return raisedNumberMarkerOffsets(content).length||quotedSubparagraphDigits(content).length?[index+1]:[];
   });
 }
