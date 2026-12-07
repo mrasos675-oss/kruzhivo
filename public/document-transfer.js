@@ -23,3 +23,22 @@ export function pdfReading(pages) {
   if (missing.length === pages.length) return 'Текстовый слой отсутствует на всех страницах ('+pages.length+'). Для анализа нужен оригинал и модель с поддержкой изображений страниц.';
   return 'Смешанный PDF. Страницы без текстового слоя: '+missing.join(', ')+'. Всего страниц: '+pages.length+'.';
 }
+
+const raisedNumberMarker = /(?<![\p{L}\p{N}])(?:стать(?:я|и|е|ю|[её](?:й|ю))|част(?:ь|и|ью)|(?:под)?пункт(?:а|е|у|ом)?)\s*№?\s*\d+(?:[.-]\d+)*[?!°](?=\s|[,.;:)]|$)|^\s*\d+[?!°](?=[.\s]|$)/gimu;
+const ambiguousLetter = /(?<![\p{L}\p{N}])подпункт(?:а|е|у|ом|ы|ами|ах|ов)?\s*["«„“](\d)["»”]/giu;
+
+export function quotedSubparagraphDigits(text) {
+  return [...text.matchAll(ambiguousLetter)].map(match=>({at:match.index+match[0].length-2,digit:match[1]}));
+}
+
+export function raisedNumberMarkerOffsets(text) {
+  return [...text.matchAll(raisedNumberMarker)].map(match=>match.index+match[0].length-1);
+}
+
+export function pdfReferencePages(text,pages) {
+  return (pages||[]).flatMap((page,index)=>{
+    if(!page.ocr)return [];
+    const content=text.slice(page.start,page.end);
+    return raisedNumberMarkerOffsets(content).length||quotedSubparagraphDigits(content).length?[index+1]:[];
+  });
+}

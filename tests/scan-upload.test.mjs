@@ -7,8 +7,105 @@ import { createGithubStorage } from '../server/github-store.mjs';
 import { createCloudStore } from '../server/cloud-store.mjs';
 import { fakeGithub } from './helpers/github.mjs';
 import { pdf } from './helpers/upload-fixtures.mjs';
+import { confirmedRaisedDigit, dottedSuperscriptBoxes, matchesSubparagraphLetter, raisedDigitBox, reconcilePdfOcrLine } from '../public/scan-reader.js';
+import { pdfReferencePages, quotedSubparagraphDigits, raisedNumberMarkerOffsets } from '../public/document-transfer.js';
 
 const automatic = { automatic:true };
+
+test('A repeated Russian OCR reading repairs script confusion but preserves legal references',()=>{
+  const raw='4. Подпункт "6" пункта 7 изменений, которые BHOCATCSA';
+  const confirmed=raw.replace('BHOCATCSA','вносятся');
+  assert.equal(reconcilePdfOcrLine(raw,confirmed,confirmed),confirmed);
+  assert.equal(reconcilePdfOcrLine(raw,confirmed,confirmed.replace('вносятся','вносятсяжды')),raw);
+  assert.equal(reconcilePdfOcrLine(raw,confirmed,confirmed.replace('"6"','"б"')),raw);
+  assert.equal(reconcilePdfOcrLine(raw,confirmed.replace('пункта 7','пункта 8'),confirmed.replace('пункта 7','пункта 8')),raw);
+  const title='Первые изменения регламента «BHOCATCSA» вступают в силу';
+  const recheckedTitle=title.replace('BHOCATCSA','вносятся');
+  assert.equal(reconcilePdfOcrLine(title,recheckedTitle,recheckedTitle),title);
+});
+
+test('Short mixed-script tokens are repaired only inside Russian text',()=>{
+  const text='Сведения размещают Ha официальном сайте';
+  const corrected=text.replace('Ha','на');
+  assert.equal(reconcilePdfOcrLine(text,corrected,corrected),corrected);
+  const short='Сведения включены B общую таблицу';
+  const capitalized=short.replace('B','В');
+  assert.equal(reconcilePdfOcrLine(short,capitalized,capitalized),short.replace('B','в'));
+  const quoted='Сведения размещают «Ha» официальном сайте';
+  assert.equal(reconcilePdfOcrLine(quoted,quoted.replace('Ha','на'),quoted.replace('Ha','на')),quoted);
+  const units='Значение p = 7 приводится в приложении';
+  assert.equal(reconcilePdfOcrLine(units,units.replace('p','р'),units.replace('p','р')),units);
+});
+
+test('Only elevated adjacent glyphs with agreement are restored as superscript digits',()=>{
+  const number={text:'0',bbox:{x0:1053,y0:230,x1:1071,y1:259}};
+  const marker={text:'?',bbox:{x0:1073,y0:227,x1:1084,y1:245}};
+  assert.deepEqual(raisedDigitBox(number,marker),marker.bbox);
+  assert.equal(raisedDigitBox(number,{...marker,bbox:{...marker.bbox,y0:230,y1:259}}),null);
+  assert.equal(raisedDigitBox(number,{...marker,bbox:{...marker.bbox,x0:1093,x1:1104}}),null);
+  assert.equal(raisedDigitBox(number,{...marker,text:'б'}),null);
+  const mergedDigit={text:'3',bbox:{x0:1052,y0:993,x1:1081,y1:1024}};
+  const partialIndex={text:'!',bbox:{x0:1087,y0:993,x1:1102,y1:1011}};
+  assert.equal(raisedDigitBox(mergedDigit,partialIndex),null);
+  const reading=(text,confidence=96)=>({text,confidence});
+  assert.equal(confirmedRaisedDigit([reading('2'),reading('2'),reading('?')]),'²');
+  assert.equal(confirmedRaisedDigit([reading('2'),reading('2'),reading('3')]),'');
+  assert.equal(confirmedRaisedDigit([reading('2'),reading('2',40)]),'');
+  const line='статьи 110? и пункта 5!, сумма 120°';
+  assert.deepEqual(raisedNumberMarkerOffsets(line),[line.indexOf('?'),line.indexOf('!')]);
+  assert.deepEqual(raisedNumberMarkerOffsets('5°. Порядок выдачи'),[1]);
+  assert.deepEqual(raisedNumberMarkerOffsets('статьи 110²'),[]);
+});
+
+test('A dotted superscript requires two raised digits and a low dot',()=>{
+  const base={x0:1052,x1:1071,y0:995,y1:1024};
+  const first={x0:1074,x1:1085,y0:994,y1:1012};
+  const dot={x0:1091,x1:1094,y0:1009,y1:1012};
+  const last={x0:1097,x1:1108,y0:994,y1:1012};
+  assert.deepEqual(dottedSuperscriptBoxes([base,first,dot,last],31),[first,last]);
+  assert.equal(dottedSuperscriptBoxes([base,first,last],31),null);
+  assert.equal(dottedSuperscriptBoxes([base,first,{...dot,y0:998,y1:1001},last],31),null);
+  assert.equal(dottedSuperscriptBoxes([base,first,dot,{...last,y0:1007,y1:1024}],31),null);
+});
+
+test('A subparagraph digit is corrected only when its shape has evidence for a letter',()=>{
+  const shape=(pixels,height=30)=>({pixels:Uint8Array.from(pixels),height,ratio:0.6});
+  const letter=shape([0,1,1,1,1,0,1,0]), digit=shape([1,0,1,1,1,0,1,0]);
+  assert.equal(matchesSubparagraphLetter(letter,[letter],[digit]),true);
+  assert.equal(matchesSubparagraphLetter(digit,[letter],[digit]),false);
+  assert.equal(matchesSubparagraphLetter(letter,[letter],[]),false);
+  assert.equal(matchesSubparagraphLetter(letter,[shape(letter.pixels,12)],[digit]),false);
+  assert.equal(matchesSubparagraphLetter(letter,[letter],[letter]),false);
+  const line='Подпункта «6», приложения «6» и подпункт «б».';
+  assert.deepEqual(quotedSubparagraphDigits(line),[{at:line.indexOf('6'),digit:'6'}]);
+});
+
+test('Suspicious raised digits are recognized after inflections of article and part',()=>{
+  const text='частью 5! статьи 14, статьей 15? и статьёй 19°';
+  assert.deepEqual(raisedNumberMarkerOffsets(text),[text.indexOf('!'),text.indexOf('?'),text.indexOf('°')]);
+  assert.deepEqual(raisedNumberMarkerOffsets('частью 5¹ статьи 14 и статьей 15²'),[]);
+  assert.deepEqual(raisedNumberMarkerOffsets('Фракция А занимает 5! Всего 15?'),[]);
+  const lines=['частью 5! статьи 14','статьей 15?','в части 5¹ статьи 14'];
+  let offset=0;
+  const pages=lines.map(line=>{
+    const start=offset, end=start+line.length;
+    offset=end+2;
+    return {start,end,ocr:true};
+  });
+  assert.deepEqual(pdfReferencePages(lines.join('\n\n'),pages),[1,2]);
+});
+
+test('Suspicious references link to physical scanned pages only',()=>{
+  const textPages=['статьи 110?','В соответствии со статьёй 110²','Подпункт «6» пункта 7','5°. В случае непредставления'];
+  let start=0;
+  const pages=textPages.map((text,index)=>{
+    const end=start+text.length, page={start,end,ocr:index>0};
+    start=end+2;
+    return page;
+  });
+  assert.deepEqual(pdfReferencePages(textPages.join('\n\n'),pages),[3,4]);
+  assert.deepEqual(pdfReferencePages('Текст через Polza',undefined),[]);
+});
 function mixedDocx(padding) {
   return zipFiles({
     'word/document.xml': '<w:document xmlns:w="urn:word" xmlns:a="urn:draw" xmlns:r="urn:rels"><w:body><w:p><w:t>Начало</w:t></w:p><w:p><a:blip r:embed="b"/></w:p><w:p><w:t>Середина</w:t></w:p><w:p><a:blip r:embed="a"/></w:p><w:p><w:t>Конец</w:t></w:p></w:body></w:document>',
