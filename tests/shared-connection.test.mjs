@@ -25,6 +25,35 @@ test('Owner capability is signed, expires, and is invalidated by rotation',()=>{
  assert.equal(validAdminToken('bad',admin),false);assert.equal(validAdminToken(admin,admin),true);
 });
 
+test('An administrator can switch between encrypted Polza and OpenRouter keys without interrupting an active review',async()=>{
+ const storage=memoryBlob(),shared=createSharedConnection(master,storage);
+ await shared.set('polza-key-sentinel',connection);
+ const original=await shared.read(),lease=await shared.reserve(original.revision);
+ const checked=[];
+ const fetcher=async(url,options)=>{
+  checked.push(url);
+  assert.equal(options.headers.Authorization,'Bearer openrouter-key-sentinel');
+  return Response.json({data:{limit:10,limit_reset:'weekly',limit_remaining:10}});
+ };
+ await assert.rejects(shared.selectProvider('openrouter','openrouter-key-sentinel',fetcher),e=>e.status===409);
+ assert.deepEqual(checked,[]);
+ assert.equal(await shared.valid(original.revision),true);
+ await shared.release(lease);
+ assert.equal((await shared.selectProvider('openrouter','openrouter-key-sentinel',fetcher)).model,'deepseek/deepseek-v4.1-flash');
+ const active=await shared.read();
+ assert.equal(active.key,'openrouter-key-sentinel');
+ assert.deepEqual(active.savedProviders,['polza','openrouter']);
+ assert.equal((await shared.selectProvider('polza','',fetcher)).model,connection.model);
+ assert.equal((await shared.read()).key,'polza-key-sentinel');
+ await shared.selectProvider('openrouter','',fetcher);
+ assert.equal((await shared.read()).key,'openrouter-key-sentinel');
+ assert.deepEqual(checked,['https://openrouter.ai/api/v1/key','https://openrouter.ai/api/v1/key']);
+ const persisted=storage.files.get('system/shared-connection-v1.json').bytes;
+ assert.ok(!persisted.includes('openrouter-key-sentinel')&&!persisted.includes('polza-key-sentinel'));
+ await shared.set('',{...connection,model:''});
+ assert.deepEqual((await shared.read()).savedProviders,[]);
+});
+
 test('Shared configuration persists encrypted without TTL; global leases are atomic and revoked configurations cannot be used',async()=>{
  const storage=memoryBlob(),a=createSharedConnection(master,storage),b=createSharedConnection(master,storage);
  assert.equal((await a.read()).key,'');await a.set('shared-private-sentinel',connection);

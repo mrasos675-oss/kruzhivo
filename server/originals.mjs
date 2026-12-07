@@ -34,6 +34,7 @@ export async function createOriginals(dataDir) {
       const fileId = randomUUID();
       await writeFile(join(dir, `${fileId}.${entry.extension}`), entry.bytes, { mode: 0o600, flag: 'wx' });
       version.original = { ...(entry.ocrCount && { ocrCount:entry.ocrCount }), ...(entry.emptyScans && { emptyScans:entry.emptyScans }), ...(entry.pdfPages && { pdfPages: entry.pdfPages }), fileId, extension: entry.extension, fileName: entry.fileName, size: entry.bytes.length, sha256: createHash('sha256').update(entry.bytes).digest('hex') };
+      if(entry.originalOnly)version.original.originalOnly=true;
       version.fileName = entry.fileName;
     },
     async discard(version) { if (version.original) await rm(join(dir, originalPath(version.original)), { force: true }); },

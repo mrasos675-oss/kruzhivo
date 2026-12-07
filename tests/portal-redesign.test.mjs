@@ -29,6 +29,10 @@ test('AI-agent connection controls respect owner and expert roles without exposi
  state.account.role='official';state.db.config.canManage=true;html=vm.runInContext('aiConnectionCard()',context);assert.equal(html,'');
  state.account.role='expert';state.db.config.canManage=true;html=vm.runInContext('aiConnectionCard()',context);assert.equal(html,'');
  state.account.role='admin';state.db.config.configured=true;state.db.config.model='<model>';html=vm.runInContext('aiConnectionCard()',context);assert.match(html,/Настроить API-подключение/);assert.match(html,/&lt;model>/);assert.ok(!html.includes('test-secret-never-display'));
+ state.db.config.connection={provider:'openrouter'};state.db.config.savedProviders=['openrouter','polza'];
+ html=vm.runInContext('aiConnectionCard()',context);assert.match(html,/provider-key-form/);
+ assert.match(html,/value="openrouter" selected/);assert.match(html,/type="password"/);assert.match(html,/до \$10/);
+ assert.ok(!html.includes('test-secret-never-display'));
 });
 
 test('Case tabs preserve unsaved conclusion and revision while switching panels',()=>{

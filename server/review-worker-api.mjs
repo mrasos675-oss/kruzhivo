@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { createCloudStore } from './cloud-store.mjs';
 import { createSharedConnection } from './shared-connection.mjs';
 import { validAdminToken } from './cloud-security.mjs';
@@ -6,10 +8,10 @@ import { sameDestination } from './providers.mjs';
 import { finishInterrupted, locate } from './index.mjs';
 import { nextStage, stages } from './run-stages.mjs';
 import { fail } from './files.mjs';
-import { backgroundJobPath, backgroundJobPrefix, workerChunkBytes, workerLeaseMs, workerProviderMs } from './background-review.mjs';
+import { backgroundJobPath, backgroundJobPrefix, workerChunkBytes, workerLeaseMs, workerProviderMs, openRouterPricePolicy, openRouterPdfPolicy } from './background-review.mjs';
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const patchFields=new Set(['aiPolicy','aiTrace','aiInputs','documentProgress','analysisMode','findings','provisionGraph','coverage','limitations']);
+const patchFields=new Set(['aiPolicy','aiTrace','aiInputs','documentProgress','analysisMode','findings','provisionGraph','coverage','limitations','pdfAnnotation']);
 const pendingError='Запуск больше не принадлежит этому обработчику.';
 const checkpointPrefix=(runId)=>'background-reviews/checkpoints/'+runId+'/';
 const checkpointPath=(runId, checkpoint, index)=>checkpointPrefix(runId)+checkpoint+'/'+index;
@@ -31,6 +33,11 @@ function failureMessage(failure,timedOut) {
       return 'Провайдер модели вернул HTTP '+status+'.';
     }
     case 'network': return 'Обработчику на Mac не удалось получить HTTP-ответ провайдера модели.';
+    case 'openrouter_budget':
+      if(failure.status===402)return 'Недельный лимит OpenRouter исчерпан.';
+      if(failure.status===401)return 'OpenRouter отклонил API-ключ.';
+      if(failure.status===400)return 'Настройте недельный лимит ключа OpenRouter до $10.';
+      return 'Не удалось проверить недельный лимит OpenRouter. Повторите позже.';
     case 'invalid_response': return 'Провайдер ответил, но приложение не смогло принять результат модели.';
     case 'storage': return 'Обработчику не удалось прочитать или сохранить промежуточный результат на сайте.';
     case 'timeout': return 'Истекло время ожидания ответа модели. Можно продолжить проверку.';
@@ -109,10 +116,11 @@ export async function reviewWorkerApi(req,res,{token,master,storage,history,sche
     const {d,r,v}=entry;
     await history.record(runId,'submitted',{
       document:{id:d.id,name:d.name,kind:d.kind,version:v},
-      originalBase64:v.original?(await store.originals.read(v)).toString('base64'):null,
+      originalBase64:v.original&&r.documentTransfer?.recognition!=='openrouter'?(await store.originals.read(v)).toString('base64'):null,
       submittedAt:r.createdAt,
     });
-    if(r.status!=='running')await history.record(runId,'result',{documentId:d.id,versionId:v.id,run:r});
+    const {pdfAnnotation,...archivedRun}=r;
+    if(r.status!=='running')await history.record(runId,'result',{documentId:d.id,versionId:v.id,run:archivedRun});
     await history.flush(runId);
   }
 
@@ -128,7 +136,7 @@ export async function reviewWorkerApi(req,res,{token,master,storage,history,sche
       r.execution?.token!==lease||r.execution.expiresAt<=Date.now())throw fail(pendingError,409);
   }
 
-  async function claim() {
+  async function claim(supportsOpenRouterPricing,supportsOpenRouterPdf) {
     for(const path of await storage.list(backgroundJobPrefix)){
       const handle=await getJob(path.slice(backgroundJobPrefix.length,-5));
       if(!handle)continue;
@@ -145,6 +153,8 @@ export async function reviewWorkerApi(req,res,{token,master,storage,history,sche
         continue;
       }
       if(entry.r.orchestration!=='background-v1'||entry.r.execution?.token!==null)continue;
+      if(entry.r.connection?.provider==='openrouter'&&!supportsOpenRouterPricing)continue;
+      if(entry.r.documentTransfer?.recognition==='openrouter'&&!supportsOpenRouterPdf)continue;
       const lease=randomUUID();
       const expiresAt=Date.now()+workerLeaseMs;
       const acquired=await store.change(db=>{
@@ -171,7 +181,7 @@ export async function reviewWorkerApi(req,res,{token,master,storage,history,sche
     return null;
   }
 
-  if(input.action==='claim')return send(res,{job:await claim()});
+  if(input.action==='claim')return send(res,{job:await claim(input.openRouterPricePolicy===openRouterPricePolicy,input.openRouterPdfPolicy===openRouterPdfPolicy)});
   const handle=await getJob(input.runId);
   if(!handle){
     if(input.action==='finish')return send(res,{ok:true});
@@ -204,9 +214,18 @@ export async function reviewWorkerApi(req,res,{token,master,storage,history,sche
 
   assertLease(entry.r,input.lease);
   const credential=await connectionFor(handle,entry.r);
+  const isOriginal=entry.r.documentTransfer?.recognition==='openrouter';
+  if(input.action==='pdf-original'){
+    if(!isOriginal||entry.v.original?.sha256!==entry.r.documentTransfer.sha256)throw fail('Исходный PDF недоступен для этой задачи.',404);
+    const bytes=await store.originals.read(entry.v);
+    async function* chunks(){for(let offset=0;offset<bytes.length;offset+=workerChunkBytes)yield bytes.subarray(offset,offset+workerChunkBytes);}
+    res.writeHead(200,{'Content-Type':'application/pdf','Cache-Control':'private, no-store'});
+    return await pipeline(Readable.from(chunks()),res);
+  }
   if(input.action==='snapshot'){
     if(!Number.isSafeInteger(input.offset)||input.offset<0)throw fail('Некорректный диапазон.',400);
-    const bytes=Buffer.from(JSON.stringify({run:entry.r,text:entry.v.text,key:credential.key}));
+    const pdf=isOriginal&&{fileName:entry.v.original.fileName,size:entry.v.original.size,sha256:entry.v.original.sha256,pages:entry.v.original.pdfPages};
+    const bytes=Buffer.from(JSON.stringify({run:entry.r,text:entry.v.text,key:credential.key,...(pdf&&{pdf})}));
     if(input.offset>=bytes.length)throw fail('Некорректный диапазон.',400);
     const next=Math.min(input.offset+workerChunkBytes,bytes.length);
     return send(res,{chunk:bytes.subarray(input.offset,next).toString('base64'),next:next<bytes.length?next:null});
@@ -238,7 +257,8 @@ export async function reviewWorkerApi(req,res,{token,master,storage,history,sche
   }
 
   if(!object(update)||!stages.includes(update.stage)||!['running','completed','skipped'].includes(update.status)||
-    !object(update.patch)||Object.keys(update.patch).some(key=>!patchFields.has(key))){
+    !object(update.patch)||Object.keys(update.patch).some(key=>!patchFields.has(key))||
+    ('pdfAnnotation' in update.patch && (!isOriginal||update.stage!=='analyst'))){
     throw fail('Некорректное обновление этапа.',400);
   }
   const extend=entry.r.execution.expiresAt-Date.now()<workerProviderMs+60_000;

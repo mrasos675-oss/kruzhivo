@@ -26,6 +26,11 @@ test('Scan quotes point to an existing page and incomplete reading cannot comple
   const wrongPage=validateAnalysis({...result,findings:[{...finding,page:3}]},'',[],pages);
   assert.equal(wrongPage.findings.length,0);
   assert.equal(wrongPage.coverage[0].status,'limited');
+  const parsed=validateAnalysis(result,'Отрывок. '+finding.quote+'.',[],pages,{providerOcr:true});
+  assert.equal(parsed.findings[0].quoteVerification,'visual_review');
+  const invented=validateAnalysis(result,'Другой текст PDF.',[],pages,{providerOcr:true});
+  assert.equal(invented.findings.length,0);
+  assert.equal(invented.coverage[0].status,'limited');
 });
 test('Polza scan request includes exact PDF bytes with native parsing and an explicit file-capable model',()=>{
   const connected = normalizeConnection({provider:'polza',model:'deepseek/deepseek-v4.1-flash-1017'});

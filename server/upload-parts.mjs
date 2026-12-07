@@ -46,10 +46,12 @@ export function createUploadParts({put, get, del}, originals) {
     async finish(id, options) {
       const m = await manifest(id);
       const bytes = await collectUploadParts(get, key(id), m);
+      if(options?.originalOnly && !options.originalOnly(m.fileName))throw fail('Подключение для исходного PDF изменилось. Загрузите файл ещё раз.',409);
+      const preparation = {...options,originalOnly:Boolean(options?.originalOnly)};
       const keepParts = m.count > 1 && originals.prepareParts;
       const prepared = keepParts
-        ? await originals.prepareParts(id, m, bytes, options)
-        : await originals.prepare(m.fileName, bytes.toString('base64'), options);
+        ? await originals.prepareParts(id, m, bytes, preparation)
+        : await originals.prepare(m.fileName, bytes.toString('base64'), preparation);
       if (prepared.scanItems) return prepared;
       if (!keepParts) {
         for (let i=0;i<m.count;i++) await del(key(id) + i);

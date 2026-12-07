@@ -95,6 +95,7 @@ return async function handler(req, res) {
       ? {shared:usesShared,revision:credential.revision} : null;
     const access=shared?{
       shared:true,canManage,usingShared:usesShared,personalConfigured:!!personal.key,personalConnection:canManage?personal.connection:null,
+      ...(canManage?{savedProviders:sharedCredential.savedProviders,selectProvider:(provider,key)=>shared.selectProvider(provider,key,fetcher)}:{}),
       login:async token=>{if(!validAdminToken(token,adminToken))throw Object.assign(new Error('Неверная ссылка управления.'),{status:403});res.setHeader('Set-Cookie',adminCookie(adminToken,master));},
       clearPersonal:()=>store.setCredential('',personal.model,personal.connection),
     }:null;
@@ -109,7 +110,7 @@ return async function handler(req, res) {
       bootstrapState:workspaceState, storageInfo:storage?.kind==='github'?{provider:'github',recoveryAvailable:account?.role==='admin'}:null, initialKey: credential.key, initialModel: credential.model, initialConnection: credential.connection,
       access, fetcher, actorId:account?'account:'+account.id:session.id, account:effectiveAccount, experts:auth&&!pilotMode?(await auth.listAccounts()).filter(a=>a.role==='expert').map(a=>({...a,displayName:demoProfileFor(a)?.fullName||a.displayName})):[], reviewStore, sourceLibrary,
       credentials: { expiresAt: credential.expiresAt, set: async (key, model, connection) => {
-        if(shared) {if(!canManage)throw Object.assign(new Error('Изменять общий ключ может только владелец подключения.'),{status:403});await shared.set(key,connection);if(!key)await store.setCredential('',personal.model,personal.connection);return;}
+        if(shared) {if(!canManage)throw Object.assign(new Error('Изменять общий ключ может только владелец подключения.'),{status:403});await shared.set(key,connection,fetcher);if(!key)await store.setCredential('',personal.model,personal.connection);return;}
         return store.setCredential(key,model,connection);
       }, valid: () => usesShared?shared.valid(credential.revision):store.validCredential(credential.revision),
         ...(usesShared?{reserve:()=>shared.reserve(credential.revision),touch:token=>shared.touch(token,credential.revision),release:token=>shared.release(token)}:{}) },
