@@ -1,7 +1,7 @@
 import { sourceSetKey } from '/shared/run-sources.mjs';
 import { runSourcesContent } from '/run-sources.js';
 import { sortDocumentsByActivity } from '/shared/freshness.mjs';
-import { transferTitle } from '/document-transfer.js';
+import { transferTitle, pdfReferencePages } from '/document-transfer.js';
 import { documentLengthError } from '/shared/document-limits.mjs';
 import { inferNpa, regions } from '/npa-intake.js';
 import { renderApp, renderAnalysis } from '/app-render.js';
@@ -157,7 +157,16 @@ function preparePage(docId,versionId,rerun=false) {
  const d=state.db.documents.find(d=>d.id===docId),v=d?.versions.find(v=>v.id===versionId)||d?.versions.at(-1);if(!v)return missing();
  if (v.original?.pdfPages?.some(page=>page.start===page.end&&!page.ocr)) return shell(head('Проверьте документ')+notice('Эта версия сохранена до автоматического распознавания','Загрузите исходный PDF ещё раз. Система распознает страницы и создаст новую версию.')+A('#version/'+d.id,'Загрузить исходный PDF','primary'),'upload','Проверка данных');
  const n=d.runs.filter(r=>r.versionId===v.id).length+1,isFixture=!state.pilotMode&&d.sample&&state.db.documents.some(doc=>doc.sample&&doc.runs.some(run=>run.mode==='demo')&&doc.versions.some(version=>version.text===v.text)),points=parseDocumentStructure(v.text);
- return shell(`<div class="upload-workflow">${head(rerun?'Повторить проверку':'Проверьте документ')}${stepper(2)}<form id="run-form" class="card upload-panel" data-doc="${d.id}" data-version="${v.id}"><div class="document-summary"><h2>${esc(d.name)}</h2><p><strong>Проверяется версия ${esc(v.number)} · ${esc(v.fileName||'Вставленный текст')}</strong></p><p class="muted">${esc(v.original?(v.original.extension||'docx').toUpperCase():'Текст')} · ${v.text.length.toLocaleString('ru-RU')} символов · ${points.length} пунктов${rerun?' · запуск №'+n:''}</p></div>${scanWarning(v.original)}${v.number>1?notice('Новый цикл проверки','Анализ будет выполнен для указанной версии. Исходный файл, прежние результаты, решения автора и заключения эксперта сохраняются.'):''}<details class="document-preview"><summary>Посмотреть текст документа</summary><div class="structure-list"><div class="document-full-text">${esc(v.text)}</div></div><div class="actions">${B('edit-structure','Изменить текст','compact',`data-doc="${d.id}" data-version="${v.id}"`)}</div></details>${isFixture?'<fieldset class="fixture-mode"><legend>Учебный документ</legend><label class="radio"><input type="radio" name="mode" value="demo" checked>Подготовленные ответы без обращения к модели</label><label class="radio"><input type="radio" name="mode" value="api" '+(!state.db.config.configured?'disabled':'')+'>Проверить документ моделью</label></fieldset>':'<input type="hidden" name="mode" value="api">'}${!state.db.config.configured&&!isFixture?'<p class="workflow-unavailable" role="status">Проверка временно недоступна. Администратору нужно подключить модель.</p>':''}<div class="workflow-footer">${d.sample?A('#documents','← Назад','workflow-cancel'):B('edit-structure','← Назад','workflow-cancel',`data-doc="${d.id}" data-version="${v.id}"`)}<button type="submit" class="btn primary" ${!isFixture&&!state.db.config.configured?'disabled':''}>Продолжить →</button></div></form></div>`,rerun?'documents':'upload','Проверка данных');
+ return shell(`<div class="upload-workflow">${head(rerun?'Повторить проверку':'Проверьте документ')}${stepper(2)}<form id="run-form" class="card upload-panel" data-doc="${d.id}" data-version="${v.id}"><div class="document-summary"><h2>${esc(d.name)}</h2><p><strong>Проверяется версия ${esc(v.number)} · ${esc(v.fileName||'Вставленный текст')}</strong></p><p class="muted">${esc(v.original?(v.original.extension||'docx').toUpperCase():'Текст')} · ${v.text.length.toLocaleString('ru-RU')} символов · ${points.length} пунктов${rerun?' · запуск №'+n:''}</p></div>${scanWarning(v.original)}${ocrReferenceReview(d,v)}${v.number>1?notice('Новый цикл проверки','Анализ будет выполнен для указанной версии. Исходный файл, прежние результаты, решения автора и заключения эксперта сохраняются.'):''}<details class="document-preview"><summary>Посмотреть текст документа</summary><div class="structure-list"><div class="document-full-text">${esc(v.text)}</div></div><div class="actions">${B('edit-structure','Изменить текст','compact',`data-doc="${d.id}" data-version="${v.id}"`)}</div></details>${isFixture?'<fieldset class="fixture-mode"><legend>Учебный документ</legend><label class="radio"><input type="radio" name="mode" value="demo" checked>Подготовленные ответы без обращения к модели</label><label class="radio"><input type="radio" name="mode" value="api" '+(!state.db.config.configured?'disabled':'')+'>Проверить документ моделью</label></fieldset>':'<input type="hidden" name="mode" value="api">'}${!state.db.config.configured&&!isFixture?'<p class="workflow-unavailable" role="status">Проверка временно недоступна. Администратору нужно подключить модель.</p>':''}<div class="workflow-footer">${d.sample?A('#documents','← Назад','workflow-cancel'):B('edit-structure','← Назад','workflow-cancel',`data-doc="${d.id}" data-version="${v.id}"`)}<button type="submit" class="btn primary" ${!isFixture&&!state.db.config.configured?'disabled':''}>Продолжить →</button></div></form></div>`,rerun?'documents':'upload','Проверка данных');
+}
+
+function ocrReferenceReview(d,v) {
+ if(state.db.config.connection?.provider!=='polza')return '';
+ const pages=pdfReferencePages(v.text,v.original?.pdfPages);
+ if(!pages.length)return '';
+ const path=`/api/documents/${d.id}/versions/${v.id}/original?inline=1`;
+ const links=pages.map(page=>`<a href="${path}#page=${page}" target="_blank" rel="noopener">Стр. ${page}</a>`).join(' · ');
+ return `<section class="notice" role="note"><strong>Сверьте ссылки на нормы</strong><p>На ${pages.length} стр. OCR мог исказить номера статей или подпунктов.</p><details><summary>Страницы для сверки</summary><p>${links}</p></details></section>`;
 }
 
 function relatedBlock(r,f){
@@ -511,7 +520,8 @@ async function loadFile(file) {if(!file)return;readUploadForm();const docId=stat
  let data = await finish();
  if (data.scanItems) {
    const { recognizeScans } = await import('/scan-reader.js');
-   const readings = await recognizeScans(bytes, file.name, data.scanItems, message => { if (status) status.textContent = message; });
+   const readings = await recognizeScans(bytes, file.name, data.scanItems, message => { if (status) status.textContent = message; },
+     {retryRussianPdfLines:state.db.config.connection?.provider==='polza'});
    if (status) status.textContent='Сохраняем распознанный текст…';
    data = await finish(readings);
  }

@@ -23,3 +23,8 @@ export function pdfReading(pages) {
   if (missing.length === pages.length) return 'Текстовый слой отсутствует на всех страницах ('+pages.length+'). Для анализа нужен оригинал и модель с поддержкой изображений страниц.';
   return 'Смешанный PDF. Страницы без текстового слоя: '+missing.join(', ')+'. Всего страниц: '+pages.length+'.';
 }
+
+export function pdfReferencePages(text,pages) {
+  const suspect=/(?<![\p{L}\p{N}])(?:стать(?:я|и|е|ю|ёй)|пункт(?:а|е|у|ом)?)\s*№?\s*\d+(?:[.-]\d+)*[?!°](?=\s|[,.;:)]|$)|^\s*\d+[?!°]\.?(?=\s|$)|(?<![\p{L}\p{N}])подпункт(?:а|е|у|ом)?\s*["«„“]\d["»”]/imu;
+  return (pages||[]).flatMap((page,index)=>page.ocr&&suspect.test(text.slice(page.start,page.end))?[index+1]:[]);
+}

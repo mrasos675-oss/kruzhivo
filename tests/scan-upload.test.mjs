@@ -7,8 +7,34 @@ import { createGithubStorage } from '../server/github-store.mjs';
 import { createCloudStore } from '../server/cloud-store.mjs';
 import { fakeGithub } from './helpers/github.mjs';
 import { pdf } from './helpers/upload-fixtures.mjs';
+import { reconcilePdfOcrLine } from '../public/scan-reader.js';
+import { pdfReferencePages } from '../public/document-transfer.js';
 
 const automatic = { automatic:true };
+
+test('A repeated Russian OCR reading repairs script confusion but preserves legal references',()=>{
+  const raw='4. Подпункт "6" пункта 7 изменений, которые BHOCATCSA';
+  const confirmed=raw.replace('BHOCATCSA','вносятся');
+  assert.equal(reconcilePdfOcrLine(raw,confirmed,confirmed),confirmed);
+  assert.equal(reconcilePdfOcrLine(raw,confirmed,confirmed.replace('вносятся','вносятсяжды')),raw);
+  assert.equal(reconcilePdfOcrLine(raw,confirmed,confirmed.replace('"6"','"б"')),raw);
+  assert.equal(reconcilePdfOcrLine(raw,confirmed.replace('пункта 7','пункта 8'),confirmed.replace('пункта 7','пункта 8')),raw);
+  const title='Первые изменения регламента «BHOCATCSA» вступают в силу';
+  const recheckedTitle=title.replace('BHOCATCSA','вносятся');
+  assert.equal(reconcilePdfOcrLine(title,recheckedTitle,recheckedTitle),title);
+});
+
+test('Suspicious references link to physical scanned pages only',()=>{
+  const textPages=['статьи 110?','В соответствии со статьёй 110²','Подпункт «6» пункта 7','5°. В случае непредставления'];
+  let start=0;
+  const pages=textPages.map((text,index)=>{
+    const end=start+text.length, page={start,end,ocr:index>0};
+    start=end+2;
+    return page;
+  });
+  assert.deepEqual(pdfReferencePages(textPages.join('\n\n'),pages),[3,4]);
+  assert.deepEqual(pdfReferencePages('Текст через Polza',undefined),[]);
+});
 function mixedDocx(padding) {
   return zipFiles({
     'word/document.xml': '<w:document xmlns:w="urn:word" xmlns:a="urn:draw" xmlns:r="urn:rels"><w:body><w:p><w:t>Начало</w:t></w:p><w:p><a:blip r:embed="b"/></w:p><w:p><w:t>Середина</w:t></w:p><w:p><a:blip r:embed="a"/></w:p><w:p><w:t>Конец</w:t></w:p></w:body></w:document>',
