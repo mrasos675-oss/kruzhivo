@@ -88,18 +88,29 @@ export const regions = `Республика Адыгея
 Чукотский автономный округ
 Ямало-Ненецкий автономный округ`.split('\n');
 
+export const NPA_TITLE_LIMIT=2000;
+const titleOpening=/^(?:об?\s|утверждение\s)/iu;
+const operativeOpening=/^(?:\d+[.)]\s|в соответствии\s+с(?:о)?\s+(?:стать[её]й|пунктом|частью|федеральным законом)|руководствуясь|на основании|утвердить|установить|приказываю|постановляю|решил[аи]?(?:\s|:|$)|приложение|утвержден[оаы]?|(?:г|п|с)\.\s|№)/iu;
+const governmentDecree=/(?<!\p{L})правительство\s+российской\s+федерации\s+п\s*о\s*с\s*т\s*а\s*н\s*о\s*в\s*л\s*я\s*е\s*т\s*:/iu;
+
 export function inferNpa(text, fileName = '') {
- const lines=text.split(/\r?\n/).map(line=>line.trim().replace(/^#\s+/, '')).filter(Boolean).slice(0,30);
+ const lines=text.split(/\r?\n/).map(line=>line.trim().replace(/^#\s+/, '')).filter(Boolean).slice(0,48);
  const kindIndex=lines.findIndex(line=>/^(постановление|распоряжение|приказ|решение|закон|указ)\s*$/iu.test(line.replace(/\s+/g,'')));
  const firstLine=lines[0]||'';
  // A compound law heading must lead the document, never a body citation.
  const compoundLaw=/^закон\s+(?:санкт[‑–—-]петербурга|об?\s)/iu.test(firstLine);
  const rawKind=compoundLaw?'закон':kindIndex<0?'':lines[kindIndex].replace(/\s+/g,'').toLowerCase();
- const titleStart=lines.findIndex(line=>/^(?:об? |о внесении |утверждение )/iu.test(line));
+ const titleStart=lines.findIndex(line=>titleOpening.test(line.replace(/^(?:0[0б6]|[ОO]0)(?=\s+утверждении\s)/iu,'Об')));
  const titleLines=[];
- if(titleStart>=0) for(const line of lines.slice(titleStart,titleStart+8)){
-  if(/^(?:\d+[.)]|в соответствии|в целях|руководствуясь|на основании|приказываю|постановляю|решил[аи]?(?:\s|:|$)|приложение|утвержден[оа]?|(?:г|п|с)\.\s|№)/iu.test(line))break;
-  titleLines.push(line);
+ if(titleStart>=0)for(const [index,line] of lines.slice(titleStart,titleStart+32).entries()){
+  const value=index===0?line.replace(/^(?:0[0б6]|[ОO]0)(?=\s+утверждении\s)/iu,'Об'):line;
+  const boundary=value.search(governmentDecree);
+  if(boundary>=0){
+   if(boundary)titleLines.push(value.slice(0,boundary).trim());
+   break;
+  }
+  if(operativeOpening.test(value))break;
+  titleLines.push(value);
  }
  const title=titleLines.join(' ').replace(/\s+/g,' ');
  const header=lines.slice(0,titleStart>=0?titleStart:12).join(' ');

@@ -102,10 +102,21 @@ return async function handler(req, res) {
       read:async()=>(await reviewStore.ensure()).sources,
       change:async fn=>{await reviewStore.ensure();return reviewStore.change(db=>fn(db.sources));},
     };
+    function expertOwnerFiles(ownerId, recordedWorkspace) {
+      const accountId=ownerId.startsWith('account:')?ownerId.slice('account:'.length):null;
+      const base=accountId?'account-'+accountId:ownerId;
+      if(!/^[a-z0-9_-]+$/i.test(base))return null;
+      const operations=base+'-operations-v1';
+      const defaultWorkspace=accountId&&pilotMode&&demoProfileFor(accounts.find(a=>a.id===accountId))?operations:base;
+      const selected=recordedWorkspace||defaultWorkspace;
+      if(selected!==base&&(!accountId||selected!==operations))return null;
+      const ownerStore=selected===workspace?store:createCloudStore(selected,master,storage,{reuseReads:true});
+      return {store:ownerStore,originals:ownerStore.originals};
+    }
     const profile=workspaceState.profile;
     const effectiveAccount=account&&profile?.fullName?{...account,displayName:profile.fullName}:account;
     const app = await createApp({
-      store, originals: store.originals, hosted: true, pilotMode, trainingReader:sharedCabinet, queueExpert, origin,
+      store, originals: store.originals, workspace, expertOwnerFiles, hosted: true, pilotMode, trainingReader:sharedCabinet, queueExpert, origin,
       bootstrapState:workspaceState, storageInfo:storage?.kind==='github'?{provider:'github',recoveryAvailable:account?.role==='admin'}:null, initialKey: credential.key, initialModel: credential.model, initialConnection: credential.connection,
       access, fetcher, actorId:account?'account:'+account.id:session.id, account:effectiveAccount, experts:auth&&!pilotMode?(await auth.listAccounts()).filter(a=>a.role==='expert').map(a=>({...a,displayName:demoProfileFor(a)?.fullName||a.displayName})):[], reviewStore, sourceLibrary,
       credentials: { expiresAt: credential.expiresAt, set: async (key, model, connection) => {

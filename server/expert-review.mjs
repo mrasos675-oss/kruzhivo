@@ -16,15 +16,37 @@ function findActive(db,id){
 const role=(c,actor)=>c.ownerId===actor?'official':c.expertId===actor?'expert':null;
 const authorize=(c,actor,wanted)=>{const r=role(c,actor);if(!r||wanted&&r!==wanted)throw fail('Экспертиза недоступна этому пользователю.',403);return r;};
 function status(c){return !c.expertId||c.queued&&!c.startedAt?'waiting':c.conclusions.at(-1)?.status==='confirmed'?'confirmed':'reviewing';}
-function view(c,actor){const result=structuredClone(c);delete result.ownerId;delete result.expertId;delete result.invitationHash;delete result.invitationExpiresAt;result.role=role(c,actor);result.status=status(c);return result;}
+function view(c,actor){
+ const result=structuredClone(c);
+ delete result.ownerId;
+ delete result.expertId;
+ delete result.invitationHash;
+ delete result.invitationExpiresAt;
+ delete result.sourceFile;
+ result.role=role(c,actor);
+ result.status=status(c);
+ if(result.role==='official')result.conclusions=result.conclusions.filter(v=>v.status==='confirmed');
+ return result;
+}
 const draft=number=>({number,revision:0,status:'draft',text:'',createdAt:now()});
 
-export function createExpertReview(store,actor,{trainingReader=false}={}) {
+export function createExpertReview(store,actor,{trainingReader=false, workspace=null, ownerFiles}={}) {
   async function ready(){if(store.ensure)await store.ensure();}
   const change=async fn=>{await ready();return store.change(fn);};
   const read=async()=>(await store.ensure?.())??store.read();
+  async function originalSource(c){
+    const files=ownerFiles?.(c.ownerId,c.sourceFile?.workspace);
+    if(!files)return null;
+    if(c.sourceFile?.original)return {original:c.sourceFile.original,reader:files.originals};
+    const owner=await (files.store.readExisting?.()??files.store.read());
+    const doc=owner?.documents?.find(d=>d.runs.some(run=>run.id===c.run.id));
+    const versionId=doc?.runs.find(run=>run.id===c.run.id)?.versionId;
+    const version=doc?.versions.find(v=>v.id===versionId&&v.hash===c.document.hash&&v.number===c.document.number);
+    return version?.original?{original:version.original,reader:files.originals}:null;
+  }
+
   return {
-    async list(){return (await read()).expertCases?.filter(c=>role(c,actor)&&!c.archivedAt).map(c=>({id:c.id,name:c.document.name,kind:c.document.kind||null,level:c.document.level||null,territory:c.document.territory||null,region:c.document.region||null,municipality:c.document.municipality||null,receivedConclusions:c.conclusions.filter(d=>d.status==='confirmed').map(d=>({number:d.number,confirmedAt:d.confirmedAt})),confirmedAt:c.conclusions.filter(d=>d.status==='confirmed').at(-1)?.confirmedAt||null,version:c.document.number,runNumber:c.run.number||null,runId:c.run.id,role:role(c,actor),isDemo:c.run.mode==='demo'||!!c.document.sample,createdAt:c.createdAt,activityAt:new Date(caseActivity(c)).toISOString(),requestedBy:c.requestedBy||'',expertName:c.expertProfile?.name||'',status:status(c),messages:c.messages.length}))||[];},
+    async list(){return (await read()).expertCases?.filter(c=>role(c,actor)&&!c.archivedAt).map(c=>({id:c.id,name:c.document.name,kind:c.document.kind||null,level:c.document.level||null,territory:c.document.territory||null,region:c.document.region||null,municipality:c.document.municipality||null,source:c.document.source||null,receivedConclusions:c.conclusions.filter(d=>d.status==='confirmed').map(d=>({number:d.number,confirmedAt:d.confirmedAt})),confirmedAt:c.conclusions.filter(d=>d.status==='confirmed').at(-1)?.confirmedAt||null,version:c.document.number,runNumber:c.run.number||null,runId:c.run.id,role:role(c,actor),isDemo:c.run.mode==='demo'||!!c.document.sample,createdAt:c.createdAt,activityAt:new Date(caseActivity(c)).toISOString(),requestedBy:c.requestedBy||'',expertName:c.expertProfile?.name||'',status:status(c),messages:c.messages.length}))||[];},
     async history(){
       return ((await read()).expertCases||[]).flatMap(c=>{
         if(!c.trainingArchive||!c.archivedAt)return [];
@@ -35,7 +57,20 @@ export function createExpertReview(store,actor,{trainingReader=false}={}) {
     },
     async get(id){
       const c=find(await read(),id);authorize(c,actor);
-      return view(c,actor);
+      const result=view(c,actor);
+      const source=result.role==='expert'?await originalSource(c):null;
+      if(source){
+        const {fileName,extension,pdfPages,emptyScans}=source.original;
+        result.document.original={fileName,extension,pdfPages,emptyScans};
+      }
+      return result;
+    },
+    async readOriginal(id){
+      const c=find(await read(),id);
+      authorize(c,actor,'expert');
+      const source=await originalSource(c);
+      if(!source)throw fail('Для переданной версии оригинал не сохранён.',404);
+      return {version:{number:c.document.number,original:source.original},bytes:await source.reader.read({original:source.original})};
     },
     async create(doc,version,run,options={}){
       if(run.findings.some(f=>!['confirmed','modified','rejected'].includes(f.decision?.status)||!(f.decision.revision>0||f.decision.savedAt)))throw fail('Сначала сохраните решение по каждому замечанию.',409);
@@ -48,7 +83,7 @@ export function createExpertReview(store,actor,{trainingReader=false}={}) {
         const existing=db.expertCases.find(c=>!c.archivedAt&&c.ownerId===actor&&c.run.id===run.id&&(c.expertId||null)===(options.expertId||null));
         if(existing)return {id:existing.id,existing:true,assigned:!!existing.expertId};
         if(db.expertCases.filter(c=>!c.archivedAt).length>=20)throw fail('Лимит демки — 20 активных экспертных дел.',413);
-        const c={id:randomUUID(),requestedBy:db.profile?.fullName||options.requestedBy||'',ownerId:actor,expertId:options.expertId||null,invitationHash:options.expertId?null:hash(token),invitationExpiresAt:options.expertId?null:Date.now()+7*86400000,createdAt:now(),document:{name:doc.name,kind:doc.kind||null,level:doc.npaMetadata?.level||doc.level||null,territory:doc.npaMetadata?[doc.npaMetadata.region,doc.npaMetadata.municipality].filter(Boolean).join(', ')||null:doc.territory||null,region:doc.npaMetadata?.region||null,municipality:doc.npaMetadata?.municipality||null,number:version.number,text:version.text,hash:version.hash,sample:!!doc.sample},run:{id:run.id,number:run.number,mode:run.mode,model:run.model,findings:structuredClone(run.findings),sources:structuredClone(run.sources),coverage:structuredClone(run.coverage),limitations:structuredClone(run.limitations)},expertProfile:options.profile?{...structuredClone(options.profile),verification:'declared-not-verified',authentication:'password-account'}:null,requestComment:comment,...(options.queued?{queued:true}:{}),messages:[],conclusions:options.expertId?[draft(1)]:[]};
+        const c={id:randomUUID(),requestedBy:db.profile?.fullName||options.requestedBy||'',ownerId:actor,expertId:options.expertId||null,invitationHash:options.expertId?null:hash(token),invitationExpiresAt:options.expertId?null:Date.now()+7*86400000,createdAt:now(),...(version.original&&{sourceFile:{workspace,original:structuredClone(version.original)}}),document:{name:doc.name,kind:doc.kind||null,level:doc.npaMetadata?.level||doc.level||null,territory:doc.npaMetadata?[doc.npaMetadata.region,doc.npaMetadata.municipality].filter(Boolean).join(', ')||null:doc.territory||null,region:doc.npaMetadata?.region||null,municipality:doc.npaMetadata?.municipality||null,source:Object.hasOwn(version,'npaSource')?version.npaSource:doc.npaMetadata?.source||null,number:version.number,text:version.text,hash:version.hash,sample:!!doc.sample},run:{id:run.id,number:run.number,mode:run.mode,model:run.model,findings:structuredClone(run.findings),sources:structuredClone(run.sources),coverage:structuredClone(run.coverage),limitations:structuredClone(run.limitations)},expertProfile:options.profile?{...structuredClone(options.profile),verification:'declared-not-verified',authentication:'password-account'}:null,requestComment:comment,...(options.queued?{queued:true}:{}),messages:[],conclusions:options.expertId?[draft(1)]:[]};
         db.expertCases.push(c);return options.expertId?{id:c.id,assigned:true}:{id:c.id,token};
       });
     },

@@ -31,7 +31,12 @@ test('Confirmation freezes an exact conclusion and document version, rejects sta
  await assert.rejects(expert.sign(id,0),e=>e.status===409);await expert.sign(id,1);
  const c=await owner.get(id),signed=c.conclusions[0];assert.equal(signed.status,'confirmed');assert.equal(signed.confirmation.documentHash,v.hash);assert.ok(signed.confirmedAt);assert.match(signed.confirmation.textHash,/^[a-f0-9]{64}$/);
  await assert.rejects(expert.save(id,'Перезапись',2),e=>e.status===409);await assert.rejects(expert.sign(id,2),e=>e.status===409);
- await expert.newDraft(id);await expert.save(id,'Второе заключение',0);await expert.sign(id,1);
+ await expert.newDraft(id);await expert.save(id,'Второе заключение',0);
+ const reviewing=await owner.get(id);
+ assert.deepEqual(reviewing.conclusions,[signed]);
+ assert.equal(reviewing.status,'reviewing');
+ assert.match(expertList(await owner.list()),/conclusion-1/);
+ await expert.sign(id,1);
  const received=(await owner.list())[0].receivedConclusions;assert.deepEqual(received.map(d=>d.number),[1,2]);assert.equal(received[0].confirmedAt,signed.confirmedAt);
  const after=await expert.get(id);assert.deepEqual(after.conclusions[0],signed);assert.equal(after.conclusions[1].number,2);
  const page=expertCase({...after,role:'official'},{tab:'conclusion',conclusionNumber:1});assert.match(page, /signed-conclusion" open><summary>Заключение · версия 1/);assert.doesNotMatch(page,/signed-conclusion" open><summary>Заключение · версия 2/);
@@ -128,7 +133,8 @@ test('Finish saves the current editor text atomically and rejects a second submi
  await expert.save(id,'Старый текст',0);
  await assert.rejects(expert.sign(id,0,false,'Новый текст'),e=>e.status===409);
  await assert.rejects(expert.sign(id,1,false,'  '),e=>e.status===400);
- assert.equal((await owner.get(id)).conclusions[0].text,'Старый текст');
+ assert.deepEqual((await owner.get(id)).conclusions,[]);
+ assert.equal((await expert.get(id)).conclusions[0].text,'Старый текст');
  const results=await Promise.allSettled([expert.sign(id,1,true,'Текущий текст'),expert.sign(id,1,true,'Текущий текст')]);
  assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
  const saved=(await owner.get(id)).conclusions[0];

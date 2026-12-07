@@ -1,3 +1,4 @@
+import { NPA_TITLE_LIMIT } from '../public/npa-intake.js';
 import {expertList} from '../public/cabinets.js';
 import { sortDocumentsByActivity } from '../shared/freshness.mjs';
 import { originalSupport, transferTitle, pdfReading, pdfFormulaPages, pdfReferencePages } from '../public/document-transfer.js';
@@ -30,7 +31,7 @@ test('Findings awaiting action are yellow while successful analysis and confirme
  context.r.findings=[{}];context.state.expertCases=[{runId:'r',status:'confirmed'}];assert.match(vm.runInContext('documentRunStatus(r)',context),/class="status completed"/);
 });
 test('New-check form and text entry select New check rather than My checks',()=>{
- const context={originalSupport,transferTitle,pdfReading,documentKinds,state:{upload:null,db:{documents:[],config:{configured:true}}},head:()=>'',stepper:()=>'',notice:()=>'',field:()=>'',esc:String,B:()=>'',A:()=>'',shell:(html,active)=>({html,active})};
+ const context={originalSupport,transferTitle,pdfReading,NPA_TITLE_LIMIT,documentKinds,state:{upload:null,db:{documents:[],config:{configured:true}}},head:()=>'',stepper:()=>'',notice:()=>'',field:()=>'',esc:String,B:()=>'',A:()=>'',shell:(html,active)=>({html,active})};
  context.regions=regions;vm.createContext(context);vm.runInContext(extract('function npaFields','function npaCard')+extract('function uploadPage','function preparePage'),context);
  for(const paste of [false,true]){context.paste=paste;const page=vm.runInContext('uploadPage(paste)',context);assert.equal(page.active,'upload');assert.match(page.html,/id="upload-form"/);for(const removed of ['load-sample','эталонный','API','подготовленный сценарий'])assert.ok(!page.html.includes(removed));assert.match(page.html,/upload-panel/);assert.match(page.html,/Продолжить/);}
 });
@@ -132,7 +133,7 @@ test('Expert home lists accessible unfinished cases and conclusions retain compl
  vm.createContext(context);vm.runInContext(extract('function receivedConclusionAction','function historyPage'),context);
  assert.equal(vm.runInContext("receivedConclusionAction({id:'r'})",context),'');
  assert.equal(vm.runInContext('receivedConclusionAction(null)',context),'');
- context.state.expertCases.push({id:'received',runId:'r',status:'confirmed'});
+ context.state.expertCases.push({id:'received',runId:'r',status:'reviewing',receivedConclusions:[{number:1}]});
  const html=vm.runInContext("receivedConclusionAction({id:'r'})",context);
  assert.match(html,/data-case="received"/);assert.match(html,/expert-conclusion-open/);assert.match(html,/Открыть заключение эксперта/);
  assert.ok(!html.includes('other'));

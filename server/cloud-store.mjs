@@ -57,6 +57,10 @@ export function createCloudStore(workspace, master, storage, { initialDb = seed,
     return item?.statusCode === 200 ? Buffer.from(await new Response(item.stream).arrayBuffer()) : null;
   }
   const result = {
+    async readExisting() {
+      const state=await readState();
+      return state?structuredClone(state.db):null;
+    },
     async ensure() {
       const existing=await readState();
       if(existing)return existing.db;

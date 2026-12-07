@@ -3,7 +3,7 @@ import { runSourcesContent } from '/run-sources.js';
 import { sortDocumentsByActivity } from '/shared/freshness.mjs';
 import { transferTitle, pdfFormulaPages, pdfReferencePages } from '/document-transfer.js';
 import { documentLengthError } from '/shared/document-limits.mjs';
-import { inferNpa, regions } from '/npa-intake.js';
+import { inferNpa, NPA_TITLE_LIMIT, regions } from '/npa-intake.js';
 import { renderApp, renderAnalysis } from '/app-render.js';
 import { installActionHelp } from '/action-help.js';
 import { renderProvisionMap, installProvisionMap } from '/provision-map.js';
@@ -146,7 +146,7 @@ function dashboard(){return historyPage();}
 
 function uploadPage(paste=false,docId='') {
  const u=state.upload||{name:'',text:'',fileName:'',uploadId:null},d=state.db.documents.find(d=>d.id===docId),v=d?.versions.at(-1);
- return shell(`<div class="upload-workflow">${head(d?'Новая версия документа':'Новая проверка',d?d.name+' · версия '+(v.number+1):'')}${stepper(1)}<form id="upload-form" class="card upload-panel" data-doc="${esc(docId)}" data-paste="${paste}"><div class="upload-mode" role="group" aria-label="Способ добавления документа">${[false,true].map(text=>B('upload-switch',text?'Вставить текст':'Загрузить файл','',`data-doc="${esc(docId)}" data-paste="${text}" aria-pressed="${paste===text}"`)).join('')}</div>${paste?field('text','Текст документа',u.text,{area:true,rows:8,unlimited:true,required:true,placeholder:'Вставьте текст целиком — до 1 000 000 символов'}):`<div id="upload-zone" class="upload-zone clean-upload-zone" role="group" aria-label="Загрузка документа"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6"/></svg><h2>${esc(u.fileName||'Перетащите документ сюда')}</h2><label class="btn" for="docx-input">${u.uploadId?'Выбрать другой файл':'Выбрать файл'}</label><input id="docx-input" class="sr-only" type="file" accept=".pdf,.doc,.docx,.rtf,.odt" aria-label="Выбрать PDF, DOC, DOCX, RTF или ODT" aria-describedby="file-status"><p id="file-status" class="muted" role="status">${esc(u.uploadId?'Файл загружен · '+u.text.length.toLocaleString('ru-RU')+' символов'+(u.ocrCount?' · сканы распознаны':''):'PDF, DOC, DOCX, RTF, ODT')}</p></div>`}${field('name','Название документа',d?.name||u.name,{required:true,readonly:!!d,max:500,placeholder:'Введите название'})}${d?'':`<label class="field"><span>Вид документа</span><select name="kind" required><option value="">Выберите вид документа</option>${documentKinds.map(kind=>`<option ${u.kind===kind?'selected':''}>${esc(kind)}</option>`).join('')}</select></label>${npaFields(u)}`}${d?'<details class="version-comment"><summary>Добавить комментарий к версии</summary>'+field('comment','Комментарий',u.comment||'',{area:true,max:2000})+'</details>':''}<div class="workflow-footer">${A(d?'#history/'+d.id:'#documents','Отмена','workflow-cancel')}<button type="submit" class="btn primary" ${!paste&&!u.uploadId?'disabled':''}>Продолжить →</button></div></form></div>`,'upload',d?'Новая версия':'Новая проверка');
+ return shell(`<div class="upload-workflow">${head(d?'Новая версия документа':'Новая проверка',d?d.name+' · версия '+(v.number+1):'')}${stepper(1)}<form id="upload-form" class="card upload-panel" data-doc="${esc(docId)}" data-paste="${paste}"><div class="upload-mode" role="group" aria-label="Способ добавления документа">${[false,true].map(text=>B('upload-switch',text?'Вставить текст':'Загрузить файл','',`data-doc="${esc(docId)}" data-paste="${text}" aria-pressed="${paste===text}"`)).join('')}</div>${paste?field('text','Текст документа',u.text,{area:true,rows:8,unlimited:true,required:true,placeholder:'Вставьте текст целиком — до 1 000 000 символов'}):`<div id="upload-zone" class="upload-zone clean-upload-zone" role="group" aria-label="Загрузка документа"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6"/></svg><h2>${esc(u.fileName||'Перетащите документ сюда')}</h2><label class="btn" for="docx-input">${u.uploadId?'Выбрать другой файл':'Выбрать файл'}</label><input id="docx-input" class="sr-only" type="file" accept=".pdf,.doc,.docx,.rtf,.odt" aria-label="Выбрать PDF, DOC, DOCX, RTF или ODT" aria-describedby="file-status"><p id="file-status" class="muted" role="status">${esc(u.uploadId?'Файл загружен · '+u.text.length.toLocaleString('ru-RU')+' символов'+(u.ocrCount?' · сканы распознаны':''):'PDF, DOC, DOCX, RTF, ODT')}</p></div>`}${field('name','Название документа',d?.name||u.name,{required:true,readonly:!!d,max:NPA_TITLE_LIMIT,placeholder:'Введите название'})}${d?'':`<label class="field"><span>Вид документа</span><select name="kind" required><option value="">Выберите вид документа</option>${documentKinds.map(kind=>`<option ${u.kind===kind?'selected':''}>${esc(kind)}</option>`).join('')}</select></label>${npaFields(u)}`}${d?'<details class="version-comment"><summary>Добавить комментарий к версии</summary>'+field('comment','Комментарий',u.comment||'',{area:true,max:2000})+'</details>':''}<div class="workflow-footer">${A(d?'#history/'+d.id:'#documents','Отмена','workflow-cancel')}<button type="submit" class="btn primary" ${!paste&&!u.uploadId?'disabled':''}>Продолжить →</button></div></form></div>`,'upload',d?'Новая версия':'Новая проверка');
 }
 function scanWarning(original) {
  if (!original?.emptyScans?.length) return '';
@@ -199,7 +199,7 @@ function expertRequestAction(r, expertCase=(state.expertCases||[]).find(item=>it
 }
 
 function expertVersionNotice(d,r){
- const c=(state.expertCases||[]).find(c=>c.runId===r.id&&c.status==='confirmed');
+ const c=(state.expertCases||[]).find(c=>c.runId===r.id&&c.receivedConclusions?.length);
  if(!c||state.account?.role!=='official')return '';
  return `<section class="card stack"><h2>Получено заключение эксперта</h2><p>Заключение и замечания доступны отдельно. Подготовьте новую версию НПА с учётом рассмотренных предложений и запустите её проверку. Прежние версии, результаты и заключения сохраняются.</p><div class="actions">${B('expert-conclusion-open','Открыть заключение эксперта','primary',`data-case="${c.id}"`)}${B('version','Добавить новую версию','',`data-doc="${d.id}"`)}</div></section>`;
 }
@@ -364,7 +364,7 @@ function documentMatchesFilters(d,query,status){
  return d.name.toLocaleLowerCase('ru-RU').includes(query)&&(!status||documentRunState(selectedDocumentRun(d)).key===status);
 }
 function receivedConclusionAction(run){
- const c=run&&(state.expertCases||[]).find(c=>c.runId===run.id&&c.status==='confirmed');
+ const c=run&&(state.expertCases||[]).find(c=>c.runId===run.id&&c.receivedConclusions?.length);
  return c?B('expert-conclusion-open','Открыть заключение эксперта','primary',`data-case="${esc(c.id)}"`):'';
 }
 function historyPage(docId){
@@ -530,7 +530,7 @@ async function loadFile(file) {if(!file)return;readUploadForm();const docId=stat
  for(let offset=0;offset<data.textLength;offset+=100000)data.text+=(await api(`uploads/${data.uploadId}/text`,{offset})).text;
  const inferred=inferNpa(data.text,file.name);
  const previous=state.upload||{},filled={};
- const guesses={name:(inferred.title||file.name.replace(/\.(pdf|docx?|rtf|odt)$/i,'')).slice(0,500),kind:inferred.kind,level:inferred.level,region:inferred.region,municipality:inferred.municipality};
+ const guesses={name:(inferred.title||file.name.replace(/\.(pdf|docx?|rtf|odt)$/i,'')).slice(0,NPA_TITLE_LIMIT),kind:inferred.kind,level:inferred.level,region:inferred.region,municipality:inferred.municipality};
  for(const [key,value] of Object.entries(guesses)){
    const current=previous[key];
    filled[key]=(!current||current===previous.inferred?.[key])?value:current;

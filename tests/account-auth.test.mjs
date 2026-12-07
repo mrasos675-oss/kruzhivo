@@ -79,7 +79,7 @@ test('Shared cabinets start clean and a DOCX goes to the expert queue without se
  assert.equal((await call('expert-cases',expert.cookie)).body.cases.length,0);
  const bytes=zipFiles({'[Content_Types].xml':'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>','word/document.xml':'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>1.1. Пилотный синтетический документ.</w:t></w:r></w:p><w:p><w:r><w:t>1.2. Документ предоставляется по запросу.</w:t></w:r></w:p></w:body></w:document>'});
  const uploaded=await call('extract',official.cookie,{fileName:'pilot.docx',base64:bytes.toString('base64')});assert.equal(uploaded.status,200);
- const newDoc=await call('documents',official.cookie,{name:'Пилотный синтетический документ',kind:'Регламент',text:uploaded.body.text,uploadId:uploaded.body.uploadId});assert.equal(newDoc.status,201);
+ const newDoc=await call('documents',official.cookie,{name:'Пилотный синтетический документ',kind:'Регламент',source:'draft',level:'Федеральный',text:uploaded.body.text,uploadId:uploaded.body.uploadId});assert.equal(newDoc.status,201);
  const same=await call('auth/demo-login',null,{role:'official'});assert.ok((await call('bootstrap',same.cookie)).body.documents.some(d=>d.id===newDoc.body.id));
  const expertBoot=await call('bootstrap',expert.cookie);assert.equal(expertBoot.body.documents.length,0);assert.equal(expertBoot.body.account.role,'expert');
  assert.equal((await call('documents',expert.cookie,{name:'Forbidden',text:'Text'})).status,403);
@@ -96,6 +96,7 @@ test('Shared cabinets start clean and a DOCX goes to the expert queue without se
  for(let i=0;i<2;i++)assert.equal((await call('expert-cases',official.cookie,{runId:run.id,acknowledge:true})).status,409);
  const finding=run.findings[0];
  assert.equal((await call('runs/'+run.id+'/findings/'+finding.id,official.cookie,{status:'rejected',explanation:'Тестовое отклонение',revision:0},'PUT')).status,200);
+ assert.equal((await call('documents/'+document.id+'/metadata',official.cookie,{source:'manual',level:'Федеральный'},'PATCH')).status,200);
  const sent=await call('expert-cases',official.cookie,{runId:run.id});assert.equal(sent.status,201);
  const incoming=(await call('expert-cases',expert.cookie)).body.cases;
  assert.equal(incoming.length,1);
@@ -106,6 +107,20 @@ test('Shared cabinets start clean and a DOCX goes to the expert queue without se
  assert.equal(expertCase.run.findings[0].editor.proposal,proposal);
  assert.equal(expertCase.run.findings[0].decision.status,'rejected');
  assert.equal(expertCase.document.text,uploaded.body.text);
+ assert.equal(expertCase.document.source,'draft');
+ assert.equal(expertCase.document.original.fileName,'pilot.docx');
+ assert.equal(expertCase.document.original.fileId,undefined);
+ assert.equal(expertCase.sourceFile,undefined);
+ const original=await fetch(base+'/api/expert-cases/'+id+'/original',{headers:{cookie:expert.cookie}});
+ assert.equal(original.status,200);
+ assert.deepEqual(Buffer.from(await original.arrayBuffer()),bytes);
+ assert.equal((await fetch(base+'/api/expert-cases/'+id+'/original',{headers:{cookie:official.cookie}})).status,403);
+ assert.equal((await fetch(base+'/api/expert-cases/'+id+'/original')).status,401);
+ const subsequent=await call('documents/'+document.id+'/versions',official.cookie,{text:'Новый текст.'});
+ assert.equal(subsequent.status,201);
+ const unchanged=await fetch(base+'/api/expert-cases/'+id+'/original',{headers:{cookie:expert.cookie}});
+ assert.deepEqual(Buffer.from(await unchanged.arrayBuffer()),bytes);
+
  const repeated=await call('expert-cases',same.cookie,{runId:run.id});assert.equal(repeated.body.id,id);
  assert.equal((await call('expert-cases/'+id+'/start',official.cookie,{})).status,403);
  assert.equal((await call('expert-cases/'+id+'/draft',expert.cookie,{text:'Преждевременный черновик',revision:0},'PUT')).status,409);

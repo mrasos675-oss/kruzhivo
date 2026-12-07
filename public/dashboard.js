@@ -24,7 +24,7 @@ export function officialDashboard(db,cases,options={}){
  const forwarded = demo ? runs.filter(r => r.status === 'completed' && r.pending > 0).length
    : officialCases.filter(c => ['waiting', 'reviewing'].includes(c.status)).length;
  const conclusions = demo ? runs.filter(r => r.status === 'completed' && r.pending === 0).length
-   : officialCases.filter(c => c.status === 'confirmed').length;
+   : officialCases.filter(c => c.receivedConclusions?.length || c.status === 'confirmed').length;
 
  return `<div class="stack">${recentActions(db,cases)}${dashboardFilters(options)}${explanation(demo)}<div class="metric-grid">${metric('Загружено документов', docs.length)}${metric('ИИ: в работе / готово', running + ' / ' + completed, 'Запуски анализа')}${metric('Передано эксперту', forwarded, 'Дела в ожидании и в работе')}${metric('Подтверждено экспертом', conclusions, 'Заключения')}</div>${activityChart(runs)}</div>`;
 }

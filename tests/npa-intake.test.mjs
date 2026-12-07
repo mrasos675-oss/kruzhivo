@@ -23,3 +23,16 @@ test('Suggests jurisdiction from the title, leaves ambiguous regions for manual 
  assert.equal(inferNpa('','Постановление_Московской области.pdf').region,'Московская область');
  assert.equal(inferNpa('Соглашение Тульской области и Московской области').region,'');
 });
+
+test('Statutory title stops before the operative text and preserves long wrapped headings',()=>{
+ const heading=['00 утверждении Правил внесения изменений',
+  ...Array.from({length:11},()=> 'об использовании бюджетных ассигнований на исполнение государственных контрактов'),
+  'в целях увеличения бюджетных ассигнований',
+  'в соответствии с условиями заключённых контрактов'];
+ const header=['Правительство Российской Федерации','Постановление','Москва'];
+ const result=inferNpa([...header,...heading,'В соответствии со статьей 5 Федерального закона','1. Утвердить правила'].join('\n'));
+ assert.equal(result.title,['Об утверждении Правил внесения изменений',...heading.slice(1)].join(' '));
+ assert.ok(result.title.length>500);
+ assert.equal(inferNpa([...header,'О внесении изменений','в постановление Правительства','Правительство Российской Федерации п остановляет:','Утвердить прилагаемые изменения'].join('\n')).title,
+  'О внесении изменений в постановление Правительства');
+});
