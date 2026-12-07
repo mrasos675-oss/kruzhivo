@@ -41,6 +41,7 @@ export async function prepareDocument(bytes, fileName, options = {}) {
   const task = getDocument({ data: new Uint8Array(bytes), isEvalSupported: false, useSystemFonts: false, stopAtErrors: true });
   try {
     const pdf = await task.promise;
+    if(options.originalOnly)return {text:'',originalOnly:true,pdfPages:Array.from({length:pdf.numPages},()=>({start:0,end:0}))};
     const pages = [];
     const scanPages = [];
     for (let number = 1; number <= pdf.numPages; number++) {

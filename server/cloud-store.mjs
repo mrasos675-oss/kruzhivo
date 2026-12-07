@@ -148,6 +148,7 @@ export function createCloudStore(workspace, master, storage, { initialDb = seed,
           for (const key of cleanup) await storage.del(key);
         }
         version.original = { ...(entry.ocrCount && { ocrCount:entry.ocrCount }), ...(entry.emptyScans && { emptyScans:entry.emptyScans }), ...(entry.pdfPages && { pdfPages: entry.pdfPages }), fileId, extension: entry.extension || 'docx', fileName: entry.fileName, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }; version.fileName = entry.fileName;
+        if(entry.originalOnly)version.original.originalOnly=true;
       },
       async discard(version) { if (version.original) await storage.del(prefix + 'originals/' + originalPath(version.original)); },
       async read(version) {

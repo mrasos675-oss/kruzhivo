@@ -1,4 +1,4 @@
-import { originalSupport } from '../public/document-transfer.js';
+import { originalSupport, openRouterDeepSeek, openRouterPdf } from '../public/document-transfer.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { lookup as dnsLookup } from 'node:dns';
 import { isIP } from 'node:net';
@@ -26,7 +26,7 @@ export const PROTOCOLS = [
 export const legacyConnection = model => ({ provider: 'deepseek', protocol: 'chat-completions', baseUrl: 'https://api.deepseek.com', model: model || 'deepseek-flash', jsonMode: true, maxTokens: null, workspaceId: '' });
 export const emptyConnection = () => ({ provider: 'openai', protocol: 'responses', baseUrl: 'https://api.openai.com/v1', model: '', jsonMode: true, maxTokens: null, workspaceId: '' });
 export const openRouterWeeklyLimit = 10;
-export const openRouterDeepSeek = 'deepseek/deepseek-v4.1-flash';
+export { openRouterDeepSeek };
 
 export function publicAddress(address) {
   try { return ipaddr.process(address).range() === 'unicast'; } catch { return false; }
@@ -107,11 +107,18 @@ export function providerRequest(connection, key, system, payload, { stream = fal
     const support = originalSupport(c, original.fileName);
     if (!support.supported) throw fail(support.message, 400);
     const data = original.base64, mime = original.mediaType;
+    if (openRouterPdf(c,original.fileName)) {
+      body.plugins = [{id:'file-parser',pdf:{engine:'mistral-ocr'}}];
+    }
     if (c.provider === 'polza' && mime === 'application/pdf') body.plugins = [{ id:'file-parser', pdf:{engine:'native'} }];
     if (c.protocol === 'responses') body.input = [{ role: 'user', content: [{ type: 'input_text', text: message }, { type: 'input_file', filename: original.fileName, file_data: `data:${mime};base64,${data}` }] }];
     else if (c.protocol === 'anthropic') body.messages[0].content = [{ type: 'text', text: message }, { type: 'document', source: { type: 'base64', media_type: mime, data } }];
     else if (c.protocol === 'gemini') body.contents[0].parts.push({ inlineData: { mimeType: mime, data } });
     else body.messages[1].content = [{ type: 'text', text: message }, { type: 'file', file: { filename: original.fileName, file_data: `data:${mime};base64,${data}` } }];
+    if (openRouterPdf(c,original.fileName) && original.annotation) {
+      body.messages.push({role:'assistant',content:'',annotations:[original.annotation]},
+        {role:'user',content:'Выполни задание к приложенному документу и верни результат в требуемом формате.'});
+    }
   }
   return { url, headers, body };
 }
@@ -124,12 +131,22 @@ export function providerResult(protocol, data) {
   if (protocol === 'responses') return { content: data.output?.filter(p => p.type === 'message').flatMap(p => p.content || []).filter(p => p.type === 'output_text').map(p => p.text).join(''), finishReason: data.status === 'completed' ? 'stop' : data.status };
   return { content: data.choices?.[0]?.message?.content, finishReason: data.choices?.[0]?.finish_reason };
 }
-async function responseJson(response) {
+async function responseJson(response, maxBytes = 2 * 1024 * 1024) {
   let size = 0; const chunks = [];
   try {
-    for await (const chunk of response.body) { size += chunk.length; if (size > 2 * 1024 * 1024) throw fail('Ответ провайдера слишком большой.', 502); chunks.push(chunk); }
+    for await (const chunk of response.body) { size += chunk.length; if (size > maxBytes) throw fail('Ответ провайдера слишком большой.', 502); chunks.push(chunk); }
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch (e) { if (e.status) throw e; throw fail('Провайдер вернул некорректный ответ. Проверьте адрес и формат API.', 502); }
+}
+function parsedPdfAnnotation(data) {
+  const annotations = data.choices?.[0]?.message?.annotations;
+  const annotation = Array.isArray(annotations) && annotations.find(row=>row?.type==='file');
+  const file = annotation?.file;
+  if(!file || typeof file.hash!=='string' || !/^[a-f0-9]{64}$/i.test(file.hash) || !Array.isArray(file.content))return null;
+  const content = file.content.filter(part=>part?.type==='text'&&typeof part.text==='string')
+    .map(part=>({type:'text',text:part.text}));
+  if(!content.length)return null;
+  return {type:'file', file:{hash:file.hash,...(typeof file.name==='string'&&file.name.length<=500?{name:file.name}:{}),content}};
 }
 export async function verifyOpenRouterBudget(key, { fetcher = networkFetch, signal } = {}) {
   const timeout = AbortSignal.timeout(10_000);
@@ -330,8 +347,10 @@ async function performRequest(connection, key, system, payload, { fetcher, signa
   if (request.body.stream && response.headers.get('content-type')?.includes('text/event-stream')) {
     try{return { ...await streamedCompletion(response, report, progress), connection: c };}catch(error){signal?.throwIfAborted();throw error;}
   }
-  const data = await responseJson(response);
+  const openRouterOriginal = original && openRouterPdf(c,original.fileName);
+  const data = await responseJson(response,openRouterOriginal?32 * 1024 * 1024:undefined);
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw fail('Провайдер вернул некорректную структуру ответа.', 502);
   if (isPolzaDeepSeekFlash(c)) report({ phase:'transfer_completed', providerRequestId:data.id });
-  return { ...providerResult(c.protocol, data), connection: c };
+  return { ...providerResult(c.protocol, data), connection: c,
+    ...(openRouterOriginal && { annotation:parsedPdfAnnotation(data) }) };
 }

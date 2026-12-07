@@ -9,7 +9,8 @@ import { createRunDispatcher } from '../server/run-dispatch.mjs';
 import { createHostedHandler } from '../api/index.mjs';
 import { createCloudStore } from '../server/cloud-store.mjs';
 import { newSession } from '../server/cloud-security.mjs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { pdf } from './helpers/upload-fixtures.mjs';
 
 import { createReviewWorker } from '../server/review-worker.mjs';
 import { createSharedConnection } from '../server/shared-connection.mjs';
@@ -205,7 +206,8 @@ test('A two-half check uses a fresh invocation for each request and resumes the 
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
 
-for(const provider of ['polza','openrouter'])test(`The worker completes a queued ${provider} check without browser requests or duplicate calls`,async()=>{
+for(const variant of ['polza','openrouter','openrouter-pdf'])test(`The worker completes a queued ${variant} check without browser requests or duplicate calls`,async()=>{
+ const directPdf=variant==='openrouter-pdf',provider=directPdf?'openrouter':variant;
  const master=randomBytes(32).toString('base64url'),token=randomBytes(32).toString('base64url');
  const session=newSession(master),memory=storage(),store=createCloudStore(session.id,master,memory);
  const shared=createSharedConnection(master,memory);
@@ -216,7 +218,9 @@ for(const provider of ['polza','openrouter'])test(`The worker completes a queued
   return Response.json({data:{limit:10,limit_reset:'weekly',limit_remaining:9}});
  };
  await shared.set('test-model-key',{provider,model},budget);
- const text=SAMPLE_TEXT+'\n'+'Я'.repeat(205_000);
+ const text=SAMPLE_TEXT+'\n'+'Я'.repeat(directPdf?100:205_000);
+ const original=directPdf?pdf(['','']):null;
+ const pdfAnnotation={type:'file',file:{name:'scan.pdf',hash:'a'.repeat(64),content:[{type:'text',text}]}};
  await store.change(db=>{db.documents[2].versions[0]=version(text);});
  const calls=[],pending=[];
  let releaseAnalyst,startedAnalyst,providerRefuses=false;
@@ -231,13 +235,22 @@ for(const provider of ['polza','openrouter'])test(`The worker completes a queued
    assert.equal(route.allow_fallbacks,false);
   }
   if(providerRefuses)return Response.json({message:'private error body'},{status:429});
-  const input=JSON.parse(JSON.parse(options.body).messages[1].content);
-  assert.equal(input.document,text);
+  const body=JSON.parse(options.body);
+  const supplied=body.messages[1].content;
+  const input=JSON.parse(directPdf?supplied[0].text:supplied);
+  assert.equal(input.document,directPdf?undefined:text);
+  if(directPdf){
+   assert.deepEqual(Buffer.from(supplied[1].file.file_data.split(',')[1],'base64'),original);
+   assert.deepEqual(body.plugins,[{id:'file-parser',pdf:{engine:'mistral-ocr'}}]);
+   if(input.catalog)assert.equal(body.messages.length,2);
+   else assert.deepEqual(body.messages[2].annotations,[pdfAnnotation]);
+  }
   assert.equal(input.partIndexes,undefined);
   assert.equal(input.task,undefined);
   let result;
   if(input.catalog){
    calls.push('analyst');startedAnalyst();await waitAnalyst;result=demoAnalysis(SAMPLE_TEXT);
+   if(directPdf){result.pagesRead=[1,2];result.findings=result.findings.map(f=>({...f,page:1}));}
   }else if(input.findings[0].review){
    calls.push('editor');
    result={edits:input.findings.map(f=>({findingId:f.id,explanation:'Сверка',proposal:null,meaning:'uncertain',meaningExplanation:'Сверка'}))};
@@ -246,7 +259,8 @@ for(const provider of ['polza','openrouter'])test(`The worker completes a queued
    result={reviews:input.findings.map(f=>({findingId:f.id,verdict:'insufficient',explanation:'Сверка',counterarguments:[],
     evidence:[],checks:{context:'Текст',exception:'Текст',applicability:'Текст',freshness:'Текст'},doubts:[]}))};
   }
-  return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(result)}}]});
+  return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(result),
+    ...(directPdf&&input.catalog?{annotations:[pdfAnnotation]}:{})}}]});
  };
  const server=http.createServer((req,res)=>createHostedHandler({
   getMaster:()=>master,getAdminToken:()=>token,getWorkerToken:()=>token,authRequired:false,storage:memory,
@@ -261,14 +275,29 @@ for(const provider of ['polza','openrouter'])test(`The worker completes a queued
   request:(url,options)=>fetch(base+url.pathname,options),log:()=>{}});
  try{
   await assert.rejects(makeWorker(randomBytes(32).toString('base64url')).ping(),{status:404});
-  const doc=(await store.read()).documents[2];
+  const post=async(path,payload)=>{
+   const response=await fetch(base+'/api/'+path,{method:'POST',headers,body:JSON.stringify(payload)});
+   const data=await response.json();
+   assert.ok(response.ok,data.error);
+   return data;
+  };
+  let doc=(await store.read()).documents[2];
+  if(directPdf){
+   const upload=await post('uploads',{fileName:'scan.pdf',size:original.length,sha256:createHash('sha256').update(original).digest('hex')});
+   await post('uploads/'+upload.id+'/parts',{index:0,base64:original.toString('base64')});
+   const prepared=await post('uploads/'+upload.id+'/finish',{automatic:true,originalOnly:true});
+   assert.equal(prepared.textLength,0);
+   assert.equal(prepared.scanItems,undefined);
+   const added=await post('documents',{name:'Загруженный скан',uploadId:prepared.uploadId,transferMode:'original'});
+   doc=(await store.read()).documents.find(d=>d.id===added.id);
+  }
   const response=await fetch(base+'/api/documents/'+doc.id+'/runs',{
    method:'POST',headers,body:JSON.stringify({versionId:doc.versions[0].id,mode:'api'}),
   });
   assert.equal(response.status,202);
   const {id}=await response.json();
   const status=async()=>await (await fetch(base+'/api/runs/'+id+'/status',{headers})).json();
-  await store.change(db=>{db.documents[2].runs.at(-1).createdAt=new Date(Date.now()-900000).toISOString();});
+  await store.change(db=>{db.documents.find(d=>d.id===doc.id).runs.at(-1).createdAt=new Date(Date.now()-900000).toISOString();});
   const waiting=await status();
   assert.equal(waiting.orchestration,'background-v1');
   assert.equal(waiting.workerQueued,true);
@@ -276,7 +305,7 @@ for(const provider of ['polza','openrouter'])test(`The worker completes a queued
   assert.equal(calls.length,0);
   if(provider==='openrouter'){
    const legacy=await fetch(base+'/api/internal/review-worker',{method:'POST',
-    headers:{...headers,Authorization:'Bearer '+token},body:JSON.stringify({action:'claim'})});
+    headers:{...headers,Authorization:'Bearer '+token},body:JSON.stringify({action:'claim',...(directPdf?{openRouterPricePolicy:'openrouter-price-v1'}:{})})});
    assert.deepEqual(await legacy.json(),{job:null});
   }
   const worker=makeWorker(token);
@@ -292,7 +321,12 @@ for(const provider of ['polza','openrouter'])test(`The worker completes a queued
   assert.equal(done.run.execution,undefined);
   assert.equal(done.analysisMode,'whole');
   assert.equal(done.documentProgress,null);
-  assert.ok(done.run.aiInputs.every(input=>input.documentCharacters===text.length));
+  assert.ok(done.run.aiInputs.every(input=>input.documentCharacters===(directPdf?0:text.length)));
+  if(directPdf){
+   assert.equal(done.run.recognizedPdfText,text);
+   assert.equal(done.run.pdfAnnotation,undefined);
+   assert.ok(done.run.findings.every(f=>f.page===1&&f.quoteVerification==='visual_review'));
+  }
   assert.ok(done.run.findings.every(f=>f.review&&f.editor));
   assert.deepEqual(await memory.list('background-reviews/jobs/'),[]);
   providerRefuses=true;

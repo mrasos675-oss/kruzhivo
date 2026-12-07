@@ -1,5 +1,5 @@
 import { scanAssets } from './scan-assets.mjs';
-import { originalSupport, pdfReading } from '../public/document-transfer.js';
+import { originalSupport, openRouterPdf, pdfReading } from '../public/document-transfer.js';
 import { documentLengthError } from '../shared/document-limits.mjs';
 import { sourceSetKey } from '../shared/run-sources.mjs';
 import { createUploadParts } from './upload-parts.mjs';
@@ -21,7 +21,7 @@ import { createStore, id, now, version, newRun } from './store.mjs';
 import { extractDocx, fail, reportDocx, zipFiles, xmlEscape } from './files.mjs';
 import { methodology, policySnapshot } from './transparency.mjs';
 import { createExpertReview, expertDocx } from './expert-review.mjs';
-import { pipeline } from './engine.mjs';
+import { pdfAnnotationText, pipeline } from './engine.mjs';
 import { proposalForDecision, isArchived } from '../shared/review.mjs';
 import { createOriginals } from './originals.mjs';
 import { PROVIDERS, PROTOCOLS, legacyConnection, emptyConnection, normalizeConnection, requestProvider, sameDestination } from './providers.mjs';
@@ -85,7 +85,9 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
 
   async function queueForExpert(d, v, r, comment) {
     if (!queueOptions) throw fail('Общий кабинет эксперта пока недоступен. Повторите позже.', 503);
-    const result = await expertReview.create(d, v, r, { ...queueOptions, comment, requestedBy:account?.displayName||'Специалист' });
+    const {pdfAnnotation,...reviewRun}=r;
+    const parsedText=pdfAnnotationText(pdfAnnotation);
+    const result = await expertReview.create(d, parsedText?{...v,text:parsedText}:v, reviewRun, { ...queueOptions, comment, requestedBy:account?.displayName||'Специалист' });
     await store.change(db => { locate(db, r.id).r.expertCaseId = result.id; });
     return result;
   }
@@ -104,7 +106,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
     if (!history) return;
     try {
       const { d, v, r } = locate(await store.read(), runId);
-      const original = v.original ? (await originals.read(v)).toString('base64') : null;
+      const original = v.original && r.documentTransfer?.recognition!=='openrouter' ? (await originals.read(v)).toString('base64') : null;
       await saveHistory(runId, 'submitted', {
         document: { id:d.id, name:d.name, kind:d.kind, version:v },
         originalBase64: original,
@@ -118,7 +120,8 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
     try {
       const { d, r, v } = locate(await store.read(), runId);
       if (r.status === 'running') return;
-      await saveHistory(runId, 'result', { documentId:d.id, versionId:v.id, run:r });
+      const {pdfAnnotation,...archivedRun}=r;
+      await saveHistory(runId, 'result', { documentId:d.id, versionId:v.id, run:archivedRun });
       await publishHistory(runId);
     } catch { console.error('kruzhivo: could not prepare GitHub result'); }
   }
@@ -128,7 +131,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
   });
 
   function configureExecution(run, permit) {
-    if(backgroundCredential && run.mode==='api' && run.documentTransfer?.mode!=='original') {
+    if(backgroundCredential && run.mode==='api' && (run.documentTransfer?.mode!=='original'||run.documentTransfer.recognition==='openrouter')) {
       run.orchestration='background-v1';
       run.permit=permit;
       run.execution={token:null,expiresAt:null};
@@ -344,9 +347,11 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       if (req.method === 'GET' && p === '/api/bootstrap') {
         const db=bootstrapState||await store.read();
         const documents=db.documents.map(d=>({...d,runs:d.runs.map(r=>{
-          if(r.orchestration!=='background-v1')return r;
-          const {permit,execution,...visible}=r;
-          return {...visible,workerQueued:r.status==='running'&&execution?.token===null};
+          const {pdfAnnotation,...visible}=r;
+          if(pdfAnnotation)visible.recognizedPdfText=pdfAnnotationText(pdfAnnotation);
+          if(r.orchestration!=='background-v1')return visible;
+          const {permit,execution,...publicRun}=visible;
+          return {...publicRun,workerQueued:r.status==='running'&&execution?.token===null};
         })}));
         return json(res, 200, { ...db, documents, profile:db.profile||demoProfileFor(account||{id:'local-demo',role:'official'})||undefined, sources:await availableSources(db), account:account||{id:'local-demo',role:'official',displayName:'Локальная демонстрация',local:true}, catalog: CATALOG, config: { configured: !!apiKey && !!connection.model, model: connection.model, connection, experts:account?.role==='official'?experts:[], providers: PROVIDERS, protocols: PROTOCOLS, hosted, backgroundReviews:!!backgroundCredential, storage:storageInfo, keyExpiresAt: null, ...(access?{shared:true,canManage:access.canManage,usingShared:access.usingShared,personalConfigured:access.personalConfigured,...(access.canManage?{personalConnection:access.personalConnection,savedProviders:access.savedProviders}:{})}:{}) }, sampleText: SAMPLE_TEXT });
       }
@@ -393,7 +398,10 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       if (req.method === 'POST' && uploadPart) {
         const b = await jsonBody(req), [,uploadId,action] = uploadPart;
         if (action === 'parts') return json(res, 200, await uploadParts.part(uploadId,b.index,b.base64));
-        if (action === 'finish') return json(res, 200, await uploadParts.finish(uploadId, { automatic: b.automatic === true, readings: b.readings }));
+        if (action === 'finish') return json(res, 200, await uploadParts.finish(uploadId, {
+          automatic:b.automatic===true, readings:b.readings,
+          ...(b.originalOnly===true && {originalOnly:fileName=>openRouterPdf(connection,fileName)}),
+        }));
         if (!Number.isSafeInteger(b.offset) || b.offset < 0) throw fail('Некорректный фрагмент текста.',400);
         const entry = await originals.prepared(uploadId);
         return json(res,200,{text:entry.text.slice(b.offset,b.offset+100000)});
@@ -477,14 +485,29 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         if (transferMode === 'original') {
           if (b.documentModel && b.documentModel!==connection.model) throw fail('Подключённая модель изменилась. Проверьте её перед отправкой документа.',409);
           if (b.mode !== 'api' || !v.original) throw fail('Оригинал доступен только для проверки загруженного файла моделью.',400); const support = originalSupport(runConnection,v.original.fileName); if (!support.supported) throw fail(support.message,400); }
-        if (b.mode === 'demo') demoAnalysisCheck(v.text); const r = newRun(d, v, b.mode, sourceSnapshot, db.examples, runConnection.model); r.documentTransfer={mode:transferMode,...(transferMode==='original'?{fileName:v.original.fileName,sha256:v.original.sha256,...(v.original.pdfPages && {pageCount:v.original.pdfPages.length})}: {})}; if(transferMode==='original')r.limitations.push('Оригинал передаётся модели вместе с извлечённым текстом для сверки цитат. Цитаты, не найденные в извлечённом тексте, требуют ручной сверки.'); r.authorSnapshot=db.profile?Object.fromEntries(['fullName','organization','department','position'].map(k=>[k,db.profile[k]||''])):null; if (b.mode === 'api') { r.connection = runConnection; r.aiPolicy = policySnapshot(runConnection); r.aiPolicy.snapshotOrigin = 'captured_at_creation'; } configureExecution(r,permit); d.runs.push(r); return r; },backgroundCredential);}catch(error){if(permit)await credentials.release(permit);throw error;}
+        if (b.mode === 'demo') demoAnalysisCheck(v.text);
+        const r = newRun(d, v, b.mode, sourceSnapshot, db.examples, runConnection.model);
+        r.documentTransfer={mode:transferMode};
+        if(transferMode==='original'){
+          const remote=openRouterPdf(runConnection,v.original.fileName);
+          if(remote&&!v.original.pdfPages?.length)throw fail('Загрузите PDF заново, чтобы проверить число страниц оригинала.',409);
+          if(remote&&hosted&&!backgroundCredential)throw fail('Фоновый обработчик временно недоступен. Повторите позже.',503);
+          Object.assign(r.documentTransfer,{fileName:v.original.fileName,sha256:v.original.sha256,
+            ...(v.original.pdfPages&&{pageCount:v.original.pdfPages.length}),...(remote&&{recognition:'openrouter'})});
+          r.limitations.push(remote?'OpenRouter распознаёт исходный PDF. Точные цитаты сверяются по результату распознавания. Номера страниц сверяются с оригиналом.':
+            'Оригинал передаётся модели вместе с извлечённым текстом для сверки цитат. Цитаты, не найденные в извлечённом тексте, требуют ручной сверки.');
+        }
+        r.authorSnapshot=db.profile?Object.fromEntries(['fullName','organization','department','position'].map(k=>[k,db.profile[k]||''])):null;
+        if (b.mode === 'api') { r.connection = runConnection; r.aiPolicy = policySnapshot(runConnection); r.aiPolicy.snapshotOrigin = 'captured_at_creation'; }
+        configureExecution(r,permit); d.runs.push(r); return r; },backgroundCredential);}catch(error){if(permit)await credentials.release(permit);throw error;}
         await submitRun(r,runKey,permit);
         return json(res, 202, { id: r.id });
       }
       m = p.match(/^\/api\/runs\/([^/]+)\/status$/);
       if(req.method==='GET'&&m){
         const {r}=locate(await store.read(),m[1]);
-        const {permit,execution,...publicRun}=r;
+        const {permit,execution,pdfAnnotation,...publicRun}=r;
+        if(pdfAnnotation)publicRun.recognizedPdfText=pdfAnnotationText(pdfAnnotation);
         const documentProgress=r.documentProgress&&Object.fromEntries(['phase','completedParts','totalParts','processedCharacters','totalCharacters'].map(k=>[k,r.documentProgress[k]]));
         const pendingStep = r.status==='running' && execution?.token===null && execution.awaitBrowser ? execution.dispatchId : null;
         return json(res,200,{pendingStep,orchestration:r.orchestration,workerQueued:r.orchestration==='background-v1'&&execution?.token===null,analysisMode:r.analysisMode,id:r.id,status:r.status,stages:r.stages,stageTimes:r.stageTimes,documentProgress,finishedAt:r.finishedAt,error:r.error,...(r.status==='running'?{}:{run:publicRun})});

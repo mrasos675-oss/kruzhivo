@@ -1,7 +1,12 @@
 // Conservative support matrix: unknown models require explicit text extraction.
 // Provider references and review procedure: docs/document-transfer.md.
 export const transferTitle = mode => mode === 'original' ? 'Передать оригинал' : 'Извлечь текст перед проверкой';
+export const openRouterDeepSeek = 'deepseek/deepseek-v4.1-flash';
+export function openRouterPdf(connection, fileName) {
+  return connection?.provider === 'openrouter' && connection.model === openRouterDeepSeek && /\.pdf$/i.test(fileName || '');
+}
 export function originalSupport(connection = {}, fileName = '') {
+  if(openRouterPdf(connection,fileName))return {supported:true,message:'OpenRouter получит исходный PDF и распознает его для DeepSeek.'};
   const ext = fileName.split('.').at(-1).toLowerCase(), model = connection.model || '';
   const openai = /^(gpt-4o(?:-|$)|gpt-4\.1(?:-|$)|gpt-[56](?:[.-]|$))/.test(model) && !/audio|transcrib|tts|realtime|image|search|codex/.test(model);
   const claude = /^claude-(?:(?:sonnet|opus|haiku)-4|3-5-sonnet)/.test(model);
