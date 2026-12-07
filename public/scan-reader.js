@@ -10,9 +10,16 @@ function suspectWords(line, words) {
   if(words.filter(word=>russian.test(word[0])).length<3)return [];
   const quoted=[...line.matchAll(/«[^»]*»|"[^"]*"|„[^“]*“/gu)];
   return words.flatMap(([word],index)=>{
-    if(word.length<5||!/[A-Za-z]/u.test(word)||!/^[a-zа-яё]+$/iu.test(word)||
-      (/^[a-z]+$/iu.test(word)&&word!==word.toUpperCase())||
+    if(!/[A-Za-z]/u.test(word)||!/^[a-zа-яё]+$/iu.test(word)||
       quoted.some(span=>words[index].index>span.index && words[index].index<span.index+span[0].length))return [];
+    if(word.length>=5){
+      if(/^[a-z]+$/iu.test(word)&&word!==word.toUpperCase())return [];
+      return russian.test(scriptPrefix(word))?[index]:[];
+    }
+    const before=words[index-1], after=words[index+1], at=words[index].index;
+    if(word.length>3||!before||!after||!russian.test(before[0])||!russian.test(after[0])||
+      !/^\s+$/u.test(line.slice(before.index+before[0].length,at))||
+      !/^\s+$/u.test(line.slice(at+word.length,after.index)))return [];
     return russian.test(scriptPrefix(word))?[index]:[];
   });
 }
@@ -32,9 +39,11 @@ function wordCorrections(line, first, second) {
   for(let i=0;i<base.length;i++){
     const word=base[i][0], next=a[i][0], agreement=b[i][0], start=base[i].index;
     if(word.toLowerCase()===next.toLowerCase()&&word.toLowerCase()===agreement.toLowerCase())continue;
-    if(!suspect.includes(i)||next.toLowerCase()!==agreement.toLowerCase()||!russian.test(next)||
-       Math.abs(next.length-word.length)>1||scriptPrefix(word)!==scriptPrefix(next))return [];
-    changes.push({start,end:start+word.length,replacement:next});
+    if(!suspect.includes(i))return [];
+    if(next.toLowerCase()!==agreement.toLowerCase()||!russian.test(next)||
+       Math.abs(next.length-word.length)>1||scriptPrefix(word)!==scriptPrefix(next))continue;
+    const prose=word.length<=3&&[base[i-1][0],base[i+1][0]].every(part=>part!==part.toUpperCase());
+    changes.push({start,end:start+word.length,replacement:prose?next.toLowerCase():next});
   }
   return changes;
 }
@@ -217,6 +226,8 @@ async function retryPdfLines(data, image, recognize, modes, priorExamples) {
     const lineEdits=[];
     const markers=new Set(digitRetries<12?raisedNumberMarkerOffsets(line):[]);
     const letters=new Set(quotedSubparagraphDigits(line).filter(({digit})=>digit==='6').map(({at})=>at));
+    const listLabel=line.match(/^\s*(6)\)\s+\p{Script=Cyrillic}/u);
+    if(listLabel)letters.add(listLabel[0].indexOf('6'));
     let offset=0;
     for(const [wordIndex,word] of (markers.size||letters.size ? words||[] : []).entries()){
       const position=line.indexOf(word.text,offset);
@@ -238,7 +249,7 @@ async function retryPdfLines(data, image, recognize, modes, priorExamples) {
         if(reading)lineEdits.push({start:marker,end:marker+1,replacement:reading});
       }
     }
-    if(lineRetries<4&&suspectWords(line,tokens(line)).length){
+    if(lineRetries<6&&suspectWords(line,tokens(line)).length){
       lineRetries++;
       const left=Math.max(0,bbox.x0-9), top=Math.max(0,bbox.y0-7);
       const rectangle={left,top,width:Math.min(image.width,bbox.x1+9)-left,height:Math.min(image.height,bbox.y1+7)-top};

@@ -24,6 +24,19 @@ test('A repeated Russian OCR reading repairs script confusion but preserves lega
   assert.equal(reconcilePdfOcrLine(title,recheckedTitle,recheckedTitle),title);
 });
 
+test('Short mixed-script tokens are repaired only inside Russian text',()=>{
+  const text='Сведения размещают Ha официальном сайте';
+  const corrected=text.replace('Ha','на');
+  assert.equal(reconcilePdfOcrLine(text,corrected,corrected),corrected);
+  const short='Сведения включены B общую таблицу';
+  const capitalized=short.replace('B','В');
+  assert.equal(reconcilePdfOcrLine(short,capitalized,capitalized),short.replace('B','в'));
+  const quoted='Сведения размещают «Ha» официальном сайте';
+  assert.equal(reconcilePdfOcrLine(quoted,quoted.replace('Ha','на'),quoted.replace('Ha','на')),quoted);
+  const units='Значение p = 7 приводится в приложении';
+  assert.equal(reconcilePdfOcrLine(units,units.replace('p','р'),units.replace('p','р')),units);
+});
+
 test('Only elevated adjacent glyphs with agreement are restored as superscript digits',()=>{
   const number={text:'0',bbox:{x0:1053,y0:230,x1:1071,y1:259}};
   const marker={text:'?',bbox:{x0:1073,y0:227,x1:1084,y1:245}};
