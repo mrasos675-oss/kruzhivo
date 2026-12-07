@@ -7,8 +7,8 @@ import { createGithubStorage } from '../server/github-store.mjs';
 import { createCloudStore } from '../server/cloud-store.mjs';
 import { fakeGithub } from './helpers/github.mjs';
 import { pdf } from './helpers/upload-fixtures.mjs';
-import { reconcilePdfOcrLine } from '../public/scan-reader.js';
-import { pdfReferencePages } from '../public/document-transfer.js';
+import { confirmedRaisedDigit, raisedDigitBox, reconcilePdfOcrLine } from '../public/scan-reader.js';
+import { pdfReferencePages, raisedNumberMarkerOffsets } from '../public/document-transfer.js';
 
 const automatic = { automatic:true };
 
@@ -22,6 +22,26 @@ test('A repeated Russian OCR reading repairs script confusion but preserves lega
   const title='Первые изменения регламента «BHOCATCSA» вступают в силу';
   const recheckedTitle=title.replace('BHOCATCSA','вносятся');
   assert.equal(reconcilePdfOcrLine(title,recheckedTitle,recheckedTitle),title);
+});
+
+test('Only elevated adjacent glyphs with agreement are restored as superscript digits',()=>{
+  const number={text:'0',bbox:{x0:1053,y0:230,x1:1071,y1:259}};
+  const marker={text:'?',bbox:{x0:1073,y0:227,x1:1084,y1:245}};
+  assert.deepEqual(raisedDigitBox(number,marker),marker.bbox);
+  assert.equal(raisedDigitBox(number,{...marker,bbox:{...marker.bbox,y0:230,y1:259}}),null);
+  assert.equal(raisedDigitBox(number,{...marker,bbox:{...marker.bbox,x0:1093,x1:1104}}),null);
+  assert.equal(raisedDigitBox(number,{...marker,text:'б'}),null);
+  const mergedDigit={text:'3',bbox:{x0:1052,y0:993,x1:1081,y1:1024}};
+  const partialIndex={text:'!',bbox:{x0:1087,y0:993,x1:1102,y1:1011}};
+  assert.equal(raisedDigitBox(mergedDigit,partialIndex),null);
+  const reading=(text,confidence=96)=>({text,confidence});
+  assert.equal(confirmedRaisedDigit([reading('2'),reading('2'),reading('?')]),'²');
+  assert.equal(confirmedRaisedDigit([reading('2'),reading('2'),reading('3')]),'');
+  assert.equal(confirmedRaisedDigit([reading('2'),reading('2',40)]),'');
+  const line='статьи 110? и пункта 5!, сумма 120°';
+  assert.deepEqual(raisedNumberMarkerOffsets(line),[line.indexOf('?'),line.indexOf('!')]);
+  assert.deepEqual(raisedNumberMarkerOffsets('5°. Порядок выдачи'),[1]);
+  assert.deepEqual(raisedNumberMarkerOffsets('статьи 110²'),[]);
 });
 
 test('Suspicious references link to physical scanned pages only',()=>{

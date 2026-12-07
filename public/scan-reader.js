@@ -1,3 +1,5 @@
+import { raisedNumberMarkerOffsets } from './document-transfer.js';
+
 const assets = '/scan-assets/';
 const lookalikes = { A:'А', B:'В', C:'С', E:'Е', H:'Н', K:'К', M:'М', O:'О', P:'Р', T:'Т', X:'Х', Y:'У' };
 const russian = /^[а-яё]+$/iu;
@@ -15,43 +17,118 @@ function suspectWords(line, words) {
   });
 }
 
-export function reconcilePdfOcrLine(line, first, second) {
+function replaceRanges(text, edits) {
+  for(const {start,end,replacement} of edits.sort((a,b)=>b.start-a.start)){
+    text=text.slice(0,start)+replacement+text.slice(end);
+  }
+  return text;
+}
+
+function wordCorrections(line, first, second) {
   const base=tokens(line), a=tokens(first), b=tokens(second);
   const suspect=suspectWords(line,base);
-  if(!suspect.length||base.length!==a.length||base.length!==b.length)return line;
+  if(!suspect.length||base.length!==a.length||base.length!==b.length)return [];
   const changes=[];
   for(let i=0;i<base.length;i++){
-    const word=base[i][0], next=a[i][0], agreement=b[i][0];
+    const word=base[i][0], next=a[i][0], agreement=b[i][0], start=base[i].index;
     if(word.toLowerCase()===next.toLowerCase()&&word.toLowerCase()===agreement.toLowerCase())continue;
     if(!suspect.includes(i)||next.toLowerCase()!==agreement.toLowerCase()||!russian.test(next)||
-       Math.abs(next.length-word.length)>1||scriptPrefix(word)!==scriptPrefix(next))return line;
-    changes.push({at:base[i].index,word,next});
+       Math.abs(next.length-word.length)>1||scriptPrefix(word)!==scriptPrefix(next))return [];
+    changes.push({start,end:start+word.length,replacement:next});
   }
-  for(const {at,word,next} of changes.reverse())line=line.slice(0,at)+next+line.slice(at+word.length);
-  return line;
+  return changes;
+}
+
+export function reconcilePdfOcrLine(line, first, second) {
+  return replaceRanges(line,wordCorrections(line,first,second));
+}
+
+const superscriptDigits = '⁰¹²³⁴⁵⁶⁷⁸⁹';
+
+export function raisedDigitBox(digit, mark) {
+  if(!digit || !mark || !/^[0-9]$/.test(digit.text) || !/^[?!°]$/.test(mark.text))return null;
+  const base=digit.bbox, raised=mark.bbox;
+  if(!base||!raised)return null;
+  const baseHeight=base.y1-base.y0, raisedHeight=raised.y1-raised.y0;
+  // A true punctuation mark can have the same OCR text. Require a small adjacent
+  // glyph whose bottom ends well above the number's baseline before re-reading it.
+  if(baseHeight<=0 || raisedHeight<baseHeight*0.35 || raisedHeight>baseHeight*0.79 ||
+    raised.x0<base.x1 || raised.x0-base.x1>baseHeight*0.35 ||
+    raised.y0>base.y0-Math.max(1,baseHeight*0.05) || raised.y1>base.y1-baseHeight*0.29)return null;
+  return raised;
+}
+
+export function confirmedRaisedDigit(readings) {
+  const digits=readings.filter(({text,confidence})=>confidence>=65&&/^[0-9]$/.test(text));
+  if(digits.length<2||digits.some(({text})=>text!==digits[0].text))return '';
+  return superscriptDigits[Number(digits[0].text)];
+}
+
+async function readRaisedDigit(image, box, recognize, modes) {
+  const readings=[];
+  const width=box.x1-box.x0, height=box.y1-box.y0, border=28;
+  if(width<1||height<1)return '';
+  for(const [scale,smooth,mode,whitelist] of [
+    [3,true,modes.SINGLE_CHAR,'0123456789'],
+    [3,false,modes.SINGLE_WORD,'0123456789'],
+    [2,true,modes.SINGLE_CHAR,''],
+  ]){
+    const crop=document.createElement('canvas');
+    crop.width=width*scale+border*2;
+    crop.height=height*scale+border*2;
+    try{
+      const ctx=crop.getContext('2d');
+      ctx.fillStyle='white';
+      ctx.fillRect(0,0,crop.width,crop.height);
+      ctx.imageSmoothingEnabled=smooth;
+      ctx.drawImage(image.canvas,box.x0,box.y0,width,height,border,border,width*scale,height*scale);
+      const {data}=await recognize(crop,{tessedit_pageseg_mode:mode,tessedit_char_whitelist:whitelist});
+      readings.push({text:data.text.trim(),confidence:data.confidence});
+    }finally{crop.width=crop.height=0;}
+  }
+  return confirmedRaisedDigit(readings);
 }
 
 async function retryPdfLines(data, image, recognize, modes) {
   const lines=(data.blocks||[]).flatMap(block=>block.paragraphs.flatMap(paragraph=>paragraph.lines));
-  let end=0, retries=0;
+  let end=0, lineRetries=0, digitRetries=0;
   const edits=[];
-  for(const {text,bbox} of lines){
+  for(const {text,bbox,words} of lines){
     const line=text.trim();
     const at=line?data.text.indexOf(line,end):-1;
     if(at<0)continue;
     end=at+line.length;
-    if(!suspectWords(line,tokens(line)).length)continue;
-    const left=Math.max(0,bbox.x0-9), top=Math.max(0,bbox.y0-7);
-    const rectangle={left,top,width:Math.min(image.width,bbox.x1+9)-left,height:Math.min(image.height,bbox.y1+7)-top};
-    const first=await recognize(image.blob,{rectangle,tessedit_pageseg_mode:modes.SINGLE_LINE});
-    const second=await recognize(image.blob,{rectangle,tessedit_pageseg_mode:modes.RAW_LINE});
-    const replacement=reconcilePdfOcrLine(line,first.data.text,second.data.text);
-    if(replacement!==line)edits.push({at,end,replacement});
-    if(++retries===4)break;
+    const lineEdits=[];
+    if(digitRetries<12){
+      const markers=new Set(raisedNumberMarkerOffsets(line));
+      let offset=0;
+      for(const word of markers.size ? words || [] : []){
+        const position=line.indexOf(word.text,offset);
+        if(position<0)continue;
+        offset=position+word.text.length;
+        if(!word.symbols || word.symbols.map(symbol=>symbol.text).join('')!==word.text)continue;
+        for(const [index,symbol] of word.symbols.entries()){
+          const marker=position+index;
+          if(!markers.has(marker)||digitRetries>=12)continue;
+          const box=raisedDigitBox(word.symbols[index-1],symbol);
+          if(!box)continue;
+          digitRetries++;
+          const digit=await readRaisedDigit(image,box,recognize,modes);
+          if(digit)lineEdits.push({start:marker,end:marker+1,replacement:digit});
+        }
+      }
+    }
+    if(lineRetries<4&&suspectWords(line,tokens(line)).length){
+      lineRetries++;
+      const left=Math.max(0,bbox.x0-9), top=Math.max(0,bbox.y0-7);
+      const rectangle={left,top,width:Math.min(image.width,bbox.x1+9)-left,height:Math.min(image.height,bbox.y1+7)-top};
+      const first=await recognize(image.blob,{rectangle,tessedit_pageseg_mode:modes.SINGLE_LINE,tessedit_char_whitelist:''});
+      const second=await recognize(image.blob,{rectangle,tessedit_pageseg_mode:modes.RAW_LINE,tessedit_char_whitelist:''});
+      lineEdits.push(...wordCorrections(line,first.data.text,second.data.text));
+    }
+    if(lineEdits.length)edits.push({start:at,end,replacement:replaceRanges(line,lineEdits)});
   }
-  let text=data.text;
-  for(const {at,end,replacement} of edits.reverse())text=text.slice(0,at)+replacement+text.slice(end);
-  return text;
+  return replaceRanges(data.text,edits);
 }
 
 async function openPdf(bytes) {
@@ -71,8 +148,9 @@ async function openPdf(bytes) {
       try {
         await page.render({ canvas, viewport }).promise;
         const blob=await new Promise((resolve,reject)=>canvas.toBlob(value=>value?resolve(value):reject(Error('Не удалось прочитать страницу.')),'image/png'));
-        return {blob,width:canvas.width,height:canvas.height};
-      } finally { canvas.width = canvas.height = 0; page.cleanup(); }
+        return {blob,canvas,width:canvas.width,height:canvas.height};
+      } catch(error) { canvas.width=canvas.height=0; throw error; }
+      finally { page.cleanup(); }
     },
     close: () => task.destroy(),
   };
@@ -117,8 +195,9 @@ export async function recognizeScans(bytes, filename, items, progress, { retryRu
     const texts = [];
     for (const [index, item] of items.entries()) {
       progress('Распознаём ' + (pdf ? 'страницу ' + item : 'изображение ' + (index + 1)) + ' (' + (index + 1) + ' из ' + items.length + ')…');
+      let image;
       try {
-        const image=await source.image(item);
+        image=await source.image(item);
         const {data}=await primary.recognize(pdf?image.blob:image,{}, {text:true,blocks:refine&&!retryUnavailable});
         let text=data.text;
         if(refine&&!retryUnavailable){
@@ -132,7 +211,7 @@ export async function recognizeScans(bytes, filename, items, progress, { retryRu
         texts.push(text.trim());
       } catch {
         throw Error('Не удалось распознать ' + (pdf ? 'страницу ' + item : 'изображение ' + (index + 1)) + '. Проверьте качество и формат скана.');
-      }
+      }finally{if(image?.canvas)image.canvas.width=image.canvas.height=0;}
     }
     return texts;
   } finally {

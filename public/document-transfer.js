@@ -24,7 +24,17 @@ export function pdfReading(pages) {
   return 'Смешанный PDF. Страницы без текстового слоя: '+missing.join(', ')+'. Всего страниц: '+pages.length+'.';
 }
 
+const raisedNumberMarker = /(?<![\p{L}\p{N}])(?:стать(?:я|и|е|ю|ёй)|(?:под)?пункт(?:а|е|у|ом)?)\s*№?\s*\d+(?:[.-]\d+)*[?!°](?=\s|[,.;:)]|$)|^\s*\d+[?!°](?=[.\s]|$)/gimu;
+const ambiguousLetter = /(?<![\p{L}\p{N}])подпункт(?:а|е|у|ом)?\s*["«„“]\d["»”]/iu;
+
+export function raisedNumberMarkerOffsets(text) {
+  return [...text.matchAll(raisedNumberMarker)].map(match=>match.index+match[0].length-1);
+}
+
 export function pdfReferencePages(text,pages) {
-  const suspect=/(?<![\p{L}\p{N}])(?:стать(?:я|и|е|ю|ёй)|пункт(?:а|е|у|ом)?)\s*№?\s*\d+(?:[.-]\d+)*[?!°](?=\s|[,.;:)]|$)|^\s*\d+[?!°]\.?(?=\s|$)|(?<![\p{L}\p{N}])подпункт(?:а|е|у|ом)?\s*["«„“]\d["»”]/imu;
-  return (pages||[]).flatMap((page,index)=>page.ocr&&suspect.test(text.slice(page.start,page.end))?[index+1]:[]);
+  return (pages||[]).flatMap((page,index)=>{
+    if(!page.ocr)return [];
+    const content=text.slice(page.start,page.end);
+    return raisedNumberMarkerOffsets(content).length||ambiguousLetter.test(content)?[index+1]:[];
+  });
 }
