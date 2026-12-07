@@ -11,6 +11,34 @@ import { Agent, fetch as networkFetch } from 'undici';
 
 const custom = patch => normalizeConnection({ provider: 'custom', protocol: 'chat-completions', baseUrl: 'https://api.example.com/v1', model: 'vendor/arbitrary-model:free', ...patch });
 
+test('OpenRouter only sends Flash by the lowest compatible price after checking the weekly key limit', async () => {
+  const connection = { provider:'openrouter', model:'deepseek/deepseek-v4.1-flash' };
+  const paid = [];
+  let budget = { limit:10, limit_reset:'weekly', limit_remaining:7 };
+  const fetcher = async (url, options) => {
+    assert.equal(options.headers.Authorization,'Bearer openrouter-test-key');
+    if (url === 'https://openrouter.ai/api/v1/key') {
+      assert.equal(options.method,'GET');
+      return Response.json({data:budget});
+    }
+    assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
+    const body = JSON.parse(options.body);
+    paid.push(body);
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'{}'}}]});
+  };
+  assert.equal((await requestProvider(connection,'openrouter-test-key','JSON',{ document:'Весь текст' },{fetcher})).content,'{}');
+  assert.equal(paid[0].model,connection.model);
+  assert.deepEqual(paid[0].provider,{sort:'price',allow_fallbacks:false,require_parameters:true,max_price:{prompt:0.50,completion:2}});
+  assert.deepEqual(JSON.parse(paid[0].messages[1].content),{document:'Весь текст'});
+  assert.throws(()=>providerRequest({...connection,model:'deepseek/another-model'},'test-key','JSON',{}),/DeepSeek V4\.1 Flash/);
+  for (const [info,status] of [[{limit:10,limit_reset:'weekly',limit_remaining:0},402],
+    [{limit:11,limit_reset:'weekly',limit_remaining:11},400],[{limit:10,limit_reset:'monthly',limit_remaining:10},400]]) {
+    budget=info;
+    await assert.rejects(requestProvider(connection,'openrouter-test-key','JSON',{}, {fetcher}),error=>error.status===status);
+  }
+  assert.equal(paid.length,1);
+});
+
 test('Models are arbitrary IDs; fixed providers cannot be redirected by client-supplied URLs', () => {
   assert.equal(custom().model, 'vendor/arbitrary-model:free');
   const c = normalizeConnection({ provider: 'openai', baseUrl: 'https://attacker.example.com', protocol: 'gemini', model: 'chosen-model' });

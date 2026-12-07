@@ -25,6 +25,8 @@ export const PROTOCOLS = [
 ];
 export const legacyConnection = model => ({ provider: 'deepseek', protocol: 'chat-completions', baseUrl: 'https://api.deepseek.com', model: model || 'deepseek-flash', jsonMode: true, maxTokens: null, workspaceId: '' });
 export const emptyConnection = () => ({ provider: 'openai', protocol: 'responses', baseUrl: 'https://api.openai.com/v1', model: '', jsonMode: true, maxTokens: null, workspaceId: '' });
+export const openRouterWeeklyLimit = 10;
+export const openRouterDeepSeek = 'deepseek/deepseek-v4.1-flash';
 
 export function publicAddress(address) {
   try { return ipaddr.process(address).range() === 'unicast'; } catch { return false; }
@@ -91,6 +93,11 @@ export function providerRequest(connection, key, system, payload, { stream = fal
     url = c.baseUrl + '/chat/completions'; headers.Authorization = `Bearer ${key}`;
     body = { model: c.model, messages: [{ role: 'system', content: system }, { role: 'user', content: message }], stream: c.provider === 'polza' && stream && !isPolzaDeepSeekFlash(c), ...(c.jsonMode ? { response_format: { type: 'json_object' } } : {}) };
     // Provider-specific parameters must never spill into other compatible APIs.
+    if (c.provider === 'openrouter') {
+      if (c.model !== openRouterDeepSeek) throw fail('Выберите DeepSeek V4.1 Flash для OpenRouter.',400);
+      body.provider = { sort: 'price', allow_fallbacks: false, require_parameters: true,
+        max_price: { prompt: 0.50, completion: 2 } };
+    }
     if (c.provider === 'deepseek') body.thinking = { type: 'disabled' };
     if (skipReasoning && isPolzaDeepSeekFlash(c)) {
       body.reasoning = { enabled: false };
@@ -123,6 +130,33 @@ async function responseJson(response) {
     for await (const chunk of response.body) { size += chunk.length; if (size > 2 * 1024 * 1024) throw fail('Ответ провайдера слишком большой.', 502); chunks.push(chunk); }
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch (e) { if (e.status) throw e; throw fail('Провайдер вернул некорректный ответ. Проверьте адрес и формат API.', 502); }
+}
+export async function verifyOpenRouterBudget(key, { fetcher = networkFetch, signal } = {}) {
+  const timeout = AbortSignal.timeout(10_000);
+  let response;
+  try {
+    response = await fetcher('https://openrouter.ai/api/v1/key', {
+      method: 'GET', redirect: 'manual', dispatcher,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      headers: { Authorization: `Bearer ${key}` },
+    });
+  } catch {
+    signal?.throwIfAborted();
+    throw fail('Не удалось проверить лимит ключа OpenRouter. Повторите позже.', 502);
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    if ([401, 403].includes(response.status)) throw fail('OpenRouter отклонил API-ключ.', 401);
+    throw fail('OpenRouter не подтвердил лимит ключа. Повторите позже.', 502);
+  }
+  const { data } = await responseJson(response);
+  if (!data || data.is_management_key || data.is_provisioning_key ||
+      data.limit_reset !== 'weekly' || !Number.isFinite(data.limit) ||
+      data.limit <= 0 || data.limit > openRouterWeeklyLimit) {
+    throw fail('В настройках рабочего ключа OpenRouter установите недельный лимит до $10.', 400);
+  }
+  if (!Number.isFinite(data.limit_remaining)) throw fail('OpenRouter не сообщил остаток недельного лимита.', 502);
+  if (data.limit_remaining <= 0) throw fail('Недельный лимит OpenRouter исчерпан.', 402);
 }
 async function streamedCompletion(response, report = () => {}, progress = () => {}) {
   const decoder = new TextDecoder();
@@ -203,6 +237,13 @@ function networkCode(error, signal) {
 export const polzaWait = Object.freeze({ firstTextMs: 165000, idleMs: 45000, totalMs: 240000 });
 export async function requestProvider(input, key, system, payload, options = {}) {
   const connection = normalizeConnection(input);
+  if (connection.provider === 'openrouter') {
+    try { await verifyOpenRouterBudget(key, options); }
+    catch (error) {
+      options.onAttempt?.({ phase: 'budget_check_failed', code: 'OPENROUTER_KEY_CHECK_FAILED', httpStatus: error.status, at: new Date().toISOString() });
+      throw error;
+    }
+  }
   if (connection.provider !== 'polza') return performRequest(connection, key, system, payload, options);
   const limits = { ...polzaWait, ...options.waitLimits };
   const controller = new AbortController();

@@ -6,7 +6,7 @@ import { sameDestination } from './providers.mjs';
 import { finishInterrupted, locate } from './index.mjs';
 import { nextStage, stages } from './run-stages.mjs';
 import { fail } from './files.mjs';
-import { backgroundJobPath, backgroundJobPrefix, workerChunkBytes, workerLeaseMs, workerProviderMs } from './background-review.mjs';
+import { backgroundJobPath, backgroundJobPrefix, workerChunkBytes, workerLeaseMs, workerProviderMs, openRouterPricePolicy } from './background-review.mjs';
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const patchFields=new Set(['aiPolicy','aiTrace','aiInputs','documentProgress','analysisMode','findings','provisionGraph','coverage','limitations']);
@@ -31,6 +31,11 @@ function failureMessage(failure,timedOut) {
       return 'Провайдер модели вернул HTTP '+status+'.';
     }
     case 'network': return 'Обработчику на Mac не удалось получить HTTP-ответ провайдера модели.';
+    case 'openrouter_budget':
+      if(failure.status===402)return 'Недельный лимит OpenRouter исчерпан.';
+      if(failure.status===401)return 'OpenRouter отклонил API-ключ.';
+      if(failure.status===400)return 'Настройте недельный лимит ключа OpenRouter до $10.';
+      return 'Не удалось проверить недельный лимит OpenRouter. Повторите позже.';
     case 'invalid_response': return 'Провайдер ответил, но приложение не смогло принять результат модели.';
     case 'storage': return 'Обработчику не удалось прочитать или сохранить промежуточный результат на сайте.';
     case 'timeout': return 'Истекло время ожидания ответа модели. Можно продолжить проверку.';
@@ -128,7 +133,7 @@ export async function reviewWorkerApi(req,res,{token,master,storage,history,sche
       r.execution?.token!==lease||r.execution.expiresAt<=Date.now())throw fail(pendingError,409);
   }
 
-  async function claim() {
+  async function claim(supportsOpenRouterPricing) {
     for(const path of await storage.list(backgroundJobPrefix)){
       const handle=await getJob(path.slice(backgroundJobPrefix.length,-5));
       if(!handle)continue;
@@ -145,6 +150,7 @@ export async function reviewWorkerApi(req,res,{token,master,storage,history,sche
         continue;
       }
       if(entry.r.orchestration!=='background-v1'||entry.r.execution?.token!==null)continue;
+      if(entry.r.connection?.provider==='openrouter'&&!supportsOpenRouterPricing)continue;
       const lease=randomUUID();
       const expiresAt=Date.now()+workerLeaseMs;
       const acquired=await store.change(db=>{
@@ -171,7 +177,7 @@ export async function reviewWorkerApi(req,res,{token,master,storage,history,sche
     return null;
   }
 
-  if(input.action==='claim')return send(res,{job:await claim()});
+  if(input.action==='claim')return send(res,{job:await claim(input.openRouterPricePolicy===openRouterPricePolicy)});
   const handle=await getJob(input.runId);
   if(!handle){
     if(input.action==='finish')return send(res,{ok:true});

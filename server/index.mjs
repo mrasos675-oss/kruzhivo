@@ -348,7 +348,7 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
           const {permit,execution,...visible}=r;
           return {...visible,workerQueued:r.status==='running'&&execution?.token===null};
         })}));
-        return json(res, 200, { ...db, documents, profile:db.profile||demoProfileFor(account||{id:'local-demo',role:'official'})||undefined, sources:await availableSources(db), account:account||{id:'local-demo',role:'official',displayName:'Локальная демонстрация',local:true}, catalog: CATALOG, config: { configured: !!apiKey && !!connection.model, model: connection.model, connection, experts:account?.role==='official'?experts:[], providers: PROVIDERS, protocols: PROTOCOLS, hosted, backgroundReviews:!!backgroundCredential, storage:storageInfo, keyExpiresAt: null, ...(access?{shared:true,canManage:access.canManage,usingShared:access.usingShared,personalConfigured:access.personalConfigured,...(access.canManage?{personalConnection:access.personalConnection}:{})}:{}) }, sampleText: SAMPLE_TEXT });
+        return json(res, 200, { ...db, documents, profile:db.profile||demoProfileFor(account||{id:'local-demo',role:'official'})||undefined, sources:await availableSources(db), account:account||{id:'local-demo',role:'official',displayName:'Локальная демонстрация',local:true}, catalog: CATALOG, config: { configured: !!apiKey && !!connection.model, model: connection.model, connection, experts:account?.role==='official'?experts:[], providers: PROVIDERS, protocols: PROTOCOLS, hosted, backgroundReviews:!!backgroundCredential, storage:storageInfo, keyExpiresAt: null, ...(access?{shared:true,canManage:access.canManage,usingShared:access.usingShared,personalConfigured:access.personalConfigured,...(access.canManage?{personalConnection:access.personalConnection,savedProviders:access.savedProviders}:{})}:{}) }, sampleText: SAMPLE_TEXT });
       }
       if(req.method==='DELETE'&&p==='/api/settings/personal'&&access){await jsonBody(req);await access.clearPersonal();return json(res,200,{ok:true});}
       if(req.method==='POST'&&p==='/api/admin/login'&&access){const b=await jsonBody(req);await access.login(b.token);return json(res,200,{ok:true});}
@@ -374,9 +374,14 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
       if (req.method === 'POST' && p === '/api/settings') {
         if(access&&!access.canManage)throw fail('Изменять общий ключ может только владелец подключения.',403);
         const b = await jsonBody(req);
-        const next = normalizeConnection(b.connection || { ...(connection.model ? connection : legacyConnection(b.model)), model: b.model }, { allowEmptyModel: b.key === '' });
         let key = apiKey;
         if ('key' in b) { if (typeof b.key !== 'string' || b.key.length > 8192 || (b.key.trim() && !/^[\x21-\x7e]+$/.test(b.key.trim()))) throw fail('Некорректный ключ.', 400); key = b.key.trim(); }
+        if ('preset' in b) {
+          if (!access?.canManage || !access.selectProvider) throw fail('Выбор общего подключения доступен только администратору.',403);
+          const selected=await access.selectProvider(b.preset,'key' in b?key:'');
+          return json(res,200,{configured:true,connection:selected,model:selected.model});
+        }
+        const next = normalizeConnection(b.connection || { ...(connection.model ? connection : legacyConnection(b.model)), model: b.model }, { allowEmptyModel: b.key === '' });
         if(access?.shared&&!key&&b.key!=='')throw fail('Введите API-ключ для общего подключения.',400);
         if (key && apiKey && !sameDestination(connection, next) && !b.key?.trim()) throw fail('При смене провайдера или адреса введите его API-ключ. Сохранённый ключ не будет отправлен другому сервису.', 400);
         if (credentials) await credentials.set(key, next.model, next);
@@ -462,6 +467,8 @@ export async function createApp({ dataDir = process.env.DATA_DIR || join(root, '
         if (b.mode === 'api') normalizeConnection(connection);
         const runKey = apiKey, runConnection = structuredClone(connection);
         const sourceSnapshot=await availableSources();
+        if(b.mode==='api'&&b.documentProvider!==undefined&&(b.documentProvider!==runConnection.provider||b.documentModel!==runConnection.model))
+          throw fail('Подключение ИИ изменилось. Обновите страницу и подтвердите отправку ещё раз.',409);
         if(b.mode==='api'&&b.sourceSetKey!==undefined&&b.sourceSetKey!==sourceSetKey(sourceSnapshot))throw fail('Набор источников изменился. Вернитесь к предыдущему шагу и проверьте актуальный перечень перед запуском.',409);
         const permit=b.mode==='api'&&credentials?.reserve?await credentials.reserve():null;
         let r;try{r = await store.change(db => { const d = findDoc(db, m[1]); if (d.runs.some(x => x.status === 'running')) throw fail('Для этого документа уже выполняется проверка.', 409); const v = d.versions.find(x => x.id === b.versionId); if (!v) throw fail('Версия не найдена.', 404); const transferMode = b.transferMode || v.transferMode || 'text';

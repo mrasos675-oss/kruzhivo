@@ -205,21 +205,31 @@ test('A two-half check uses a fresh invocation for each request and resumes the 
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
 
-test('The Mac worker completes a queued check without browser requests, and a competing worker cannot duplicate it',async()=>{
+for(const provider of ['polza','openrouter'])test(`The worker completes a queued ${provider} check without browser requests or duplicate calls`,async()=>{
  const master=randomBytes(32).toString('base64url'),token=randomBytes(32).toString('base64url');
  const session=newSession(master),memory=storage(),store=createCloudStore(session.id,master,memory);
  const shared=createSharedConnection(master,memory);
  await store.initialize();
- const model='deepseek/deepseek-v4.1-flash-1017';
- await shared.set('test-model-key',{provider:'polza',model});
+ const model=provider==='openrouter'?'deepseek/deepseek-v4.1-flash':'deepseek/deepseek-v4.1-flash-1017';
+ const budget=async url=>{
+  assert.equal(url,'https://openrouter.ai/api/v1/key');
+  return Response.json({data:{limit:10,limit_reset:'weekly',limit_remaining:9}});
+ };
+ await shared.set('test-model-key',{provider,model},budget);
  const text=SAMPLE_TEXT+'\n'+'Я'.repeat(205_000);
  await store.change(db=>{db.documents[2].versions[0]=version(text);});
  const calls=[],pending=[];
  let releaseAnalyst,startedAnalyst,providerRefuses=false;
  const analystStarted=new Promise(resolve=>{startedAnalyst=resolve;});
  const waitAnalyst=new Promise(resolve=>{releaseAnalyst=resolve;});
- const workerFetcher=async(_url,options)=>{
+ const workerFetcher=async(url,options)=>{
   assert.equal(options.headers.Authorization,'Bearer test-model-key');
+  if(options.method==='GET')return budget(url);
+  if(provider==='openrouter'){
+   const route=JSON.parse(options.body).provider;
+   assert.equal(route.sort,'price');
+   assert.equal(route.allow_fallbacks,false);
+  }
   if(providerRefuses)return Response.json({message:'private error body'},{status:429});
   const input=JSON.parse(JSON.parse(options.body).messages[1].content);
   assert.equal(input.document,text);
@@ -264,6 +274,11 @@ test('The Mac worker completes a queued check without browser requests, and a co
   assert.equal(waiting.workerQueued,true);
   assert.equal(waiting.pendingStep,null);
   assert.equal(calls.length,0);
+  if(provider==='openrouter'){
+   const legacy=await fetch(base+'/api/internal/review-worker',{method:'POST',
+    headers:{...headers,Authorization:'Bearer '+token},body:JSON.stringify({action:'claim'})});
+   assert.deepEqual(await legacy.json(),{job:null});
+  }
   const worker=makeWorker(token);
   const active=worker.tick();
   await Promise.race([analystStarted,active.then(()=>assert.fail('Expected a worker model request'))]);

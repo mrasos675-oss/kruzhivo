@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pipeline } from './engine.mjs';
 import { nextStage } from './run-stages.mjs';
-import { workerChunkBytes, workerProviderMs } from './background-review.mjs';
+import { workerChunkBytes, workerProviderMs, openRouterPricePolicy } from './background-review.mjs';
 import { fetchWorkerProvider } from './polza-worker-network.mjs';
 
 export function createReviewWorker({origin,token,request=fetch,fetcher=fetchWorkerProvider,log=console.error}) {
@@ -56,7 +56,7 @@ export function createReviewWorker({origin,token,request=fetch,fetcher=fetchWork
   }
 
   async function tick(stopping) {
-    const {job}=await send('claim',{},false);
+    const {job}=await send('claim',{openRouterPricePolicy},false);
     if(!job)return false;
     const controller=new AbortController();
     const signal=stopping?AbortSignal.any([controller.signal,stopping]):controller.signal;
@@ -87,6 +87,7 @@ export function createReviewWorker({origin,token,request=fetch,fetcher=fetchWork
       const last=diagnostics.at(-1);
       const response=diagnostics.findLast(row=>row.phase==='headers_received');
       if(error.workerApi)failure={kind:'storage'};
+      else if(last?.phase==='budget_check_failed')failure={kind:'openrouter_budget',status:last.httpStatus};
       else if(error.name==='TimeoutError'||last?.code==='TIMEOUT'||last?.phase?.endsWith('_timeout'))failure={kind:'timeout'};
       else if(last?.phase==='connection_failed')failure={kind:'network'};
       else if(last?.attempt===response?.attempt&&last?.stage===response?.stage&&response?.httpStatus>=400){
