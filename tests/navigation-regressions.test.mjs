@@ -1,6 +1,6 @@
 import {expertList} from '../public/cabinets.js';
 import { sortDocumentsByActivity } from '../shared/freshness.mjs';
-import { originalSupport, transferTitle, pdfReading } from '../public/document-transfer.js';
+import { originalSupport, transferTitle, pdfReading, pdfFormulaPages, pdfReferencePages } from '../public/document-transfer.js';
 import { regions } from '../public/npa-intake.js';
 import vm from 'node:vm';
 import {expertShowcase} from '../public/expert-showcase.js';
@@ -62,11 +62,22 @@ test('History cards remain in document flow rather than using the sticky decisio
 
 test('Own-document submission stays API-only and an unavailable connection never falls back to prepared answers',()=>{
  const d={id:'own',name:'Собственный документ',sample:false,versions:[{id:'v1',number:1,text:'Шапка документа\n1. Текст документа.\nПриложение'}],runs:[]};
- const context={runSourcesContent:()=>'',transferTitle,state:{db:{documents:[d],config:{configured:false},profile:{}},runChoices:{docId:'another',versionId:'another',mode:'demo'}},head:()=>'',stepper:()=>'',parseDocumentStructure:()=>[{number:'1',text:'Текст документа.'}],esc:String,A:()=>'',B:()=>'',shell:(html)=>html};
+ const context={runSourcesContent:()=>'',transferTitle,pdfFormulaPages,pdfReferencePages,state:{db:{documents:[d],config:{configured:false},profile:{}},runChoices:{docId:'another',versionId:'another',mode:'demo'}},head:()=>'',stepper:()=>'',parseDocumentStructure:()=>[{number:'1',text:'Текст документа.'}],esc:String,A:()=>'',B:()=>'',shell:(html)=>html};
  vm.createContext(context);vm.runInContext(extract('function scanWarning','function relatedBlock')+extract('function runConfirmation','function modeCaption'),context);
  const prepare=vm.runInContext("preparePage('own','v1')",context);assert.match(prepare,/Шапка документа\s+1\. Текст документа\.\s+Приложение/);assert.match(prepare,/name="mode" value="api"/);assert.ok(!prepare.includes('value="demo"'));assert.ok(!prepare.includes('Учебный'));assert.match(prepare,/type="submit" class="btn primary" disabled/);
  let confirmation=vm.runInContext("runConfirmation('own','v1')",context);assert.match(confirmation,/name="mode" value="api"/);assert.match(confirmation,/проверка №1/);assert.match(confirmation,/type="submit" class="btn primary" disabled/);
  context.state.db.config.configured=true;confirmation=vm.runInContext("runConfirmation('own','v1')",context);assert.ok(!confirmation.includes('type="submit" class="btn primary" disabled'));assert.match(confirmation,/Начать проверку/);
+ d.versions[0].text='Подпункт «6» пункта 7';
+ d.versions[0].original={fileName:'scan.pdf',extension:'pdf',pdfPages:[{start:0,end:d.versions[0].text.length,ocr:true}]};
+ context.state.db.config.connection={provider:'polza'};
+ assert.match(vm.runInContext("preparePage('own','v1')",context),/original\?inline=1#page=1/);
+ context.state.db.config.connection={provider:'openrouter'};
+ assert.match(vm.runInContext("preparePage('own','v1')",context),/original\?inline=1#page=1/);
+ d.versions[0].original.pdfPages[0].ocr=false;
+ assert.doesNotMatch(vm.runInContext("preparePage('own','v1')",context),/Сверьте ссылки на нормы/);
+ d.versions[0].text='Показатель рассчитывается по следующей формуле:\nP = (A + B)';
+ d.versions[0].original.pdfPages[0]={start:0,end:d.versions[0].text.length,ocr:true};
+ assert.match(vm.runInContext("preparePage('own','v1')",context),/Сверьте формулы[\s\S]*#page=1/);
 });
 
 test('My checks lists own records without sample panels, preserves names, and distinguishes no records from no search matches',()=>{
