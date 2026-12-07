@@ -24,7 +24,7 @@ export function pdfReading(pages) {
   return 'Смешанный PDF. Страницы без текстового слоя: '+missing.join(', ')+'. Всего страниц: '+pages.length+'.';
 }
 
-const raisedNumberMarker = /(?<![\p{L}\p{N}])(?:стать(?:я|и|е|ю|ёй)|(?:под)?пункт(?:а|е|у|ом)?)\s*№?\s*\d+(?:[.-]\d+)*[?!°](?=\s|[,.;:)]|$)|^\s*\d+[?!°](?=[.\s]|$)/gimu;
+const raisedNumberMarker = /(?<![\p{L}\p{N}])(?:стать(?:я|и|е|ю|[её](?:й|ю))|част(?:ь|и|ью)|(?:под)?пункт(?:а|е|у|ом)?)\s*№?\s*\d+(?:[.-]\d+)*[?!°](?=\s|[,.;:)]|$)|^\s*\d+[?!°](?=[.\s]|$)/gimu;
 const ambiguousLetter = /(?<![\p{L}\p{N}])подпункт(?:а|е|у|ом|ы|ами|ах|ов)?\s*["«„“](\d)["»”]/giu;
 
 export function quotedSubparagraphDigits(text) {

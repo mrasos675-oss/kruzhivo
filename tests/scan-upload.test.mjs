@@ -80,6 +80,21 @@ test('A subparagraph digit is corrected only when its shape has evidence for a l
   assert.deepEqual(quotedSubparagraphDigits(line),[{at:line.indexOf('6'),digit:'6'}]);
 });
 
+test('Suspicious raised digits are recognized after inflections of article and part',()=>{
+  const text='частью 5! статьи 14, статьей 15? и статьёй 19°';
+  assert.deepEqual(raisedNumberMarkerOffsets(text),[text.indexOf('!'),text.indexOf('?'),text.indexOf('°')]);
+  assert.deepEqual(raisedNumberMarkerOffsets('частью 5¹ статьи 14 и статьей 15²'),[]);
+  assert.deepEqual(raisedNumberMarkerOffsets('Фракция А занимает 5! Всего 15?'),[]);
+  const lines=['частью 5! статьи 14','статьей 15?','в части 5¹ статьи 14'];
+  let offset=0;
+  const pages=lines.map(line=>{
+    const start=offset, end=start+line.length;
+    offset=end+2;
+    return {start,end,ocr:true};
+  });
+  assert.deepEqual(pdfReferencePages(lines.join('\n\n'),pages),[1,2]);
+});
+
 test('Suspicious references link to physical scanned pages only',()=>{
   const textPages=['статьи 110?','В соответствии со статьёй 110²','Подпункт «6» пункта 7','5°. В случае непредставления'];
   let start=0;

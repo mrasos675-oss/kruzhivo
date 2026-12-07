@@ -74,14 +74,9 @@ export function confirmedRaisedDigit(readings) {
 }
 
 async function readRaisedDigit(image, box, recognize, modes) {
-  const readings=[];
-  const width=box.x1-box.x0, height=box.y1-box.y0, border=28;
+  const width=box.x1-box.x0, height=box.y1-box.y0;
   if(width<1||height<1)return '';
-  for(const [scale,smooth,mode,whitelist] of [
-    [3,true,modes.SINGLE_CHAR,'0123456789'],
-    [3,false,modes.SINGLE_WORD,'0123456789'],
-    [2,true,modes.SINGLE_CHAR,''],
-  ]){
+  async function read(scale,smooth,mode,whitelist,border=28){
     const crop=document.createElement('canvas');
     crop.width=width*scale+border*2;
     crop.height=height*scale+border*2;
@@ -92,9 +87,20 @@ async function readRaisedDigit(image, box, recognize, modes) {
       ctx.imageSmoothingEnabled=smooth;
       ctx.drawImage(image.canvas,box.x0,box.y0,width,height,border,border,width*scale,height*scale);
       const {data}=await recognize(crop,{tessedit_pageseg_mode:mode,tessedit_char_whitelist:whitelist});
-      readings.push({text:data.text.trim(),confidence:data.confidence});
+      return {text:data.text.trim(),confidence:data.confidence};
     }finally{crop.width=crop.height=0;}
   }
+  const digits='0123456789';
+  const readings=[
+    await read(3,true,modes.SINGLE_CHAR,digits),
+    await read(3,false,modes.SINGLE_WORD,digits),
+    await read(2,true,modes.SINGLE_CHAR,''),
+  ];
+  const confirmed=confirmedRaisedDigit(readings);
+  if(confirmed||width>height*0.35)return confirmed;
+  // A narrow raised glyph can be under-segmented at the usual scale.
+  readings.push(await read(4,true,modes.SINGLE_WORD,digits),
+    await read(4,false,modes.SINGLE_WORD,digits,22));
   return confirmedRaisedDigit(readings);
 }
 
