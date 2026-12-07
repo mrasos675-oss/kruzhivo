@@ -72,7 +72,7 @@ async function api(path,data,method='POST') {
     if(response.status===401){state.account=null;state.db=null;state.expertCase=null;}
     let json;
     try { json = await response.json(); }
-    catch { throw Error('Не удалось получить ответ сервера. Попробуйте ещё раз.'); }
+    catch { throw Object.assign(Error('Не удалось получить ответ сервера. Попробуйте ещё раз.'),{status:response.status}); }
     if(!response.ok)throw Object.assign(Error(json.error||'Не удалось выполнить действие.'),{status:response.status});
     return json;
   } finally { if(timer)clearTimeout(timer); }
@@ -131,13 +131,13 @@ function shell(content,active='documents',crumb='Документы',{checksNavi
  const nav=items=>items.map(([id,title])=>`<a href="#${id}" class="${[navActive===id?'active':'',id==='upload'?'nav-new-check':''].filter(Boolean).join(' ')}" ${navActive===id?'aria-current="page"':''}>${expert?'':`<span class="nav-icon" aria-hidden="true">${({overview:'⌂',upload:'＋',documents:'▤',methodology:'?',sources:'§',experts:'▤','expert-done':'✓','expert-statistics':'▥'})[id]||'•'}</span>`}<span class="nav-label">${title}</span>${queueDot(id)}</a>`).join('');
  return `<div class="shell ${active==='overview'?'official-home':''} ${state.sidebarCollapsed?'sidebar-collapsed':''} ${state.menu?'menu-open':''}"><aside class="sidebar" id="workspace-sidebar">${B('sidebar-toggle','<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>','compact sidebar-toggle','aria-label="'+(state.sidebarCollapsed?'Развернуть панель':'Свернуть панель')+'" title="'+(state.sidebarCollapsed?'Развернуть панель':'Свернуть панель')+'" aria-expanded="'+!state.sidebarCollapsed+'" aria-controls="workspace-sidebar"')}<a href="#home" class="brand">КружИИво<span class="brand-caption">Антикоррупционная экспертиза</span></a><a href="#${administrator?'methodology':'profile'}" class="sidebar-person" aria-label="Открыть профиль">${state.db.profile?.avatar?`<img src="${esc(state.db.profile.avatar)}" alt="" class="sidebar-avatar">`:'<span class="sidebar-avatar avatar-placeholder" aria-hidden="true">'+esc(name.slice(0,1))+'</span>'}<span><strong>${esc(name)}</strong><small>${administrator?'Администратор':expert?'Независимый эксперт':'Государственный служащий'}</small></span>${state.account.role==='official'?'<svg class="profile-edit-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg><span class="sr-only">Редактировать профиль</span>':''}</a><nav class="nav" aria-label="Основная навигация">${nav(primary)}</nav>${state.db.config.hosted&&!state.db.config.canManage?'':B('settings','Настройки API','text-button')}<div class="sidebar-footer">${B('logout','<svg class="logout-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5H5v14h4M9 12h12m-5-5 5 5-5 5"/></svg><span>Выйти</span>','text-button sidebar-logout','title="Выйти"')}</div></aside><main class="main" id="main-content" tabindex="-1"><div class="mobile-top"><a href="#home" class="brand">КружИИво</a>${!administrator?`<a class="mobile-profile" href="#profile" aria-label="Открыть мой профиль">${state.db.profile?.avatar?`<img src="${esc(state.db.profile.avatar)}" alt="">`:`<span aria-hidden="true">${esc(name.slice(0,1))}</span>`}</a>`:''}${B('menu',state.menu?'Закрыть меню':'Меню','compact','aria-expanded="'+state.menu+'" aria-controls="mobile-nav"')}</div><header class="topbar"><nav class="breadcrumbs" aria-label="Хлебные крошки">${state.account.role==='official'&&active==='overview'?'<span aria-current="page">Кабинет государственного служащего</span>':`<a href="#${home}">${expert?'Кабинет эксперта':'Главная'}</a>${crumb!=='Главная'?' / <span aria-current="page">'+esc(crumb)+'</span>':''}`}</nav><div class="topbar-tools">${accessButton()}</div></header><nav id="mobile-nav" class="mobile-nav ${state.menu?'open':''}" aria-label="Все разделы">${B('menu','Закрыть меню','compact')}<div class="stack">${nav(primary)}</div><div class="mobile-nav-footer">${B('logout','Выйти','text-button')}</div></nav><div class="content">${state.error?`<div class="error-message" role="alert">${notice('Действие не выполнено',state.error,'error')}</div>`:''}${checksTabs}${content}</div><nav class="mobile-bottom" aria-label="Быстрый переход">${primary.map(([id,title],i)=>`<a href="#${id}" ${navActive===id?'aria-current="page"':''}><span aria-hidden="true">${({overview:'⌂',upload:'＋',documents:'▤',methodology:'?',sources:'§',experts:'▤','expert-done':'✓','expert-statistics':'▥'})[id]||'•'}</span>${title}${queueDot(id)}</a>`).join('')}</nav></main></div>`;
 }
-function workflowProgress(r,showNotice=true){const c=(state.expertCases||[]).find(c=>c.runId===r.id)||(r.expertCaseId?{status:'waiting'}:null),stage=r.status==='running'?1:c?.status==='confirmed'?3:r.status==='completed'?2:1;return '<ol class="case-progress" aria-label="Этапы проверки">'+['Документ принят','Анализ ИИ',!c?'Передача эксперту':c.status==='waiting'?'Ожидает эксперта':'Проверка экспертом','Получено заключение эксперта'].map((t,i)=>'<li '+(i===stage?'aria-current="step"':i<stage?'class="done"':'')+'>'+(i<stage?'✓ ':i+1+' ')+t+'</li>').join('')+'</ol>'+(showNotice?'<p class="notice">Госслужащий рассматривает выводы ИИ и замечания к проекту НПА. Независимый эксперт готовит своё заключение.</p>':'')+(r.status==='completed'&&!c?'<p class="muted">Анализ ИИ завершён. '+(state.pilotMode?'Дело появится в общей очереди экспертов. Если передачу не удалось подтвердить, отправьте его с этой страницы.':'Рассмотрите замечания и подтвердите передачу эксперту.')+'</p>':'');}
+function workflowProgress(r,showNotice=true){const c=(state.expertCases||[]).find(c=>c.runId===r.id)||(r.expertCaseId?{status:'waiting'}:null),stage=r.status==='running'?1:c?.status==='confirmed'?3:r.status==='completed'?2:1;return '<ol class="case-progress" aria-label="Этапы проверки">'+['Документ принят','Анализ ИИ',!c?'Передача эксперту':c.status==='waiting'?'Ожидает эксперта':'Проверка экспертом','Получено заключение эксперта'].map((t,i)=>'<li '+(i===stage?'aria-current="step"':i<stage?'class="done"':'')+'>'+(i<stage?'✓ ':i+1+' ')+t+'</li>').join('')+'</ol>'+(showNotice?'<p class="notice">Госслужащий рассматривает выводы ИИ и замечания к проекту НПА. Независимый эксперт готовит своё заключение.</p>':'')+(r.status==='completed'&&!c?'<p class="muted">Анализ ИИ завершён. '+(state.pilotMode?'Рассмотрите замечания, если они есть, и нажмите «Передать эксперту», чтобы добавить дело в общую очередь.':'Рассмотрите замечания и подтвердите передачу эксперту.')+'</p>':'');}
 function notificationsPage(){const events=state.db.documents.flatMap(d=>d.runs.map(r=>({at:r.finishedAt||r.createdAt,title:d.name,text:labels[r.status],href:'#results/'+r.id}))).concat((state.expertCases||[]).map(c=>({at:c.createdAt,title:c.name,text:({waiting:'Ожидает эксперта',reviewing:'Проверяет эксперт',confirmed:'Получено заключение эксперта'})[c.status],href:'#expert-case/'+c.id}))).sort((a,b)=>new Date(b.at)-new Date(a.at));return shell(head('События проверок','Сводка сохранённых событий; почтовые уведомления пока не подключены.')+'<div class="stack">'+(events.map(e=>card(e.title,date(e.at)+' · '+e.text,e.href)).join('')||notice('Событий пока нет','После загрузки документа здесь появится ход проверки.'))+'</div>','notifications','События');}
 function runConfirmation(docId,versionId){
  const d=state.db.documents.find(d=>d.id===docId),v=d?.versions.find(v=>v.id===versionId);if(!v)return missing();
  const n=d.runs.filter(r=>r.versionId===v.id).length+1;
  const choice=state.runChoices,mode=choice?.docId===d.id&&choice.versionId===v.id?choice.mode:'api',unavailable=mode==='api'&&!state.db.config.configured;
- return shell(`<div class="upload-workflow">${head('Отправка на проверку')}${stepper(3)}<form id="send-run-form" class="card upload-panel" data-doc="${d.id}" data-version="${v.id}"><div class="document-summary"><h2>${esc(d.name)}</h2><p>Выбрана версия ${v.number} · проверка №${n}</p><p class="muted">${esc(v.original?(v.original.extension||'docx').toUpperCase():'Текст')} · версия ${v.number}</p></div><input type="hidden" name="mode" value="${esc(mode)}">${mode==='demo'?'<p class="workflow-unavailable">Учебный документ: будут показаны подготовленные ответы без вызова модели.</p>':'<p class="submission-caption">Документ и проверенные источники будут переданы модели для анализа. '+(state.pilotMode?'После анализа документ и результаты автоматически поступят в общую очередь экспертов.':'После анализа вы сможете рассмотреть замечания и направить документ эксперту.')+'</p>'}${mode==='api'&&state.db.config.backgroundReviews?'<p class="muted">Полный текст пройдёт проверку в фоне. Результат появится в истории проверок.</p>':''}${runSourcesContent(state.db.sources,mode)}<label class="radio submission-consent"><input name="permission" type="checkbox" required>${state.pilotMode?'Подтверждаю право передать документ на анализ ИИ и в общую очередь экспертов':'Подтверждаю право передать документ на проверку'}</label>${unavailable?'<p class="workflow-unavailable" role="status">Проверка временно недоступна. Администратору нужно подключить модель.</p>':''}<div class="workflow-footer">${A('#prepare/'+d.id+'/'+v.id,'← Назад','workflow-cancel')}<button type="submit" class="btn primary" ${unavailable?'disabled':''}>Начать проверку</button></div></form></div>`,'upload','Отправка документа');
+ return shell(`<div class="upload-workflow">${head('Отправка на проверку')}${stepper(3)}<form id="send-run-form" class="card upload-panel" data-doc="${d.id}" data-version="${v.id}"><div class="document-summary"><h2>${esc(d.name)}</h2><p>Выбрана версия ${v.number} · проверка №${n}</p><p class="muted">${esc(v.original?(v.original.extension||'docx').toUpperCase():'Текст')} · версия ${v.number}</p></div><input type="hidden" name="mode" value="${esc(mode)}">${mode==='demo'?'<p class="workflow-unavailable">Учебный документ: будут показаны подготовленные ответы без вызова модели.</p>':'<p class="submission-caption">Документ и проверенные источники будут переданы модели для анализа. После анализа рассмотрите замечания, если они есть, и нажмите «Передать эксперту».</p>'}${mode==='api'&&state.db.config.backgroundReviews?'<p class="muted">Полный текст пройдёт проверку в фоне. Результат появится в истории проверок.</p>':''}${runSourcesContent(state.db.sources,mode)}<label class="radio submission-consent"><input name="permission" type="checkbox" required>${mode==='demo'?'Подтверждаю право передать документ на проверку':'Подтверждаю право передать документ на анализ ИИ'}</label>${unavailable?'<p class="workflow-unavailable" role="status">Проверка временно недоступна. Администратору нужно подключить модель.</p>':''}<div class="workflow-footer">${A('#prepare/'+d.id+'/'+v.id,'← Назад','workflow-cancel')}<button type="submit" class="btn primary" ${unavailable?'disabled':''}>Начать проверку</button></div></form></div>`,'upload','Отправка документа');
 }
 
 function modeCaption(r) {return r.mode==='demo'?'<p class="mode-caption">Демонстрационные данные · подготовленные ответы, без запроса к модели.</p>':'';}
@@ -193,9 +193,16 @@ function provisionPage(id,nodeId){
  const {r}=x;return shell(head('Пункт '+n.number,meta(x))+A('#graph/'+id,'← Назад к графу','compact')+'<section class="quote"><h2>п. '+esc(n.number)+'</h2><p class="provision-text">'+esc(n.text)+'</p></section><div class="actions">'+r.findings.map((f,i)=>n.findingIds.includes(f.id)?A('#run/'+id+'/'+i,'Замечание '+(i+1)+': '+esc(titleOf(f))):'').join('')+'</div>','documents','Пункт документа');
 }
 
+const pendingExpertTransfers = new Map();
+
 function expertRequestAction(r, expertCase=(state.expertCases||[]).find(item=>item.runId===r.id)) {
  const caseId=expertCase?.id||r.expertCaseId;
- return caseId ? '<span class="status">Передано эксперту</span>'+A('#expert-case/'+caseId,'Открыть дело') : B('expert-create','Передать эксперту','',`data-run="${r.id}" ${r.status!=='completed'||r.findings.some(f=>!['confirmed','modified','rejected'].includes(f.decision?.status)||!hasSavedDecision(f))?'disabled title="Сохраните решение по каждому замечанию"':''}`);
+ if(caseId)return '<span class="status">Передано эксперту</span>'+A('#expert-case/'+caseId,'Открыть дело');
+ const transferStatus=pendingExpertTransfers.get(r.id);
+ if(transferStatus==='checking')return '<span class="muted" role="status">Проверяем, появилось ли дело у эксперта…</span>';
+ const retry=B('expert-create',transferStatus?'Повторить передачу':'Передать эксперту','',`data-run="${r.id}" ${r.status!=='completed'||r.findings.some(f=>!['confirmed','modified','rejected'].includes(f.decision?.status)||!hasSavedDecision(f))?'disabled title="Сохраните решение по каждому замечанию"':''}`);
+ if(!transferStatus)return retry;
+ return '<span class="muted" role="status">Передача пока не подтверждена.</span>'+B('expert-check-transfer','Проверить статус передачи','',`data-run="${r.id}"`)+retry;
 }
 
 function expertVersionNotice(d,r){
@@ -215,7 +222,7 @@ function resultsPage(id) {
  const filter=state.findingFilter?.runId===id?state.findingFilter.status:'all';
  const expertCase=(state.expertCases||[]).find(item=>item.runId===r.id);
  const expertStatus=({waiting:'Ожидает эксперта',reviewing:'На проверке у эксперта',confirmed:'Получено заключение эксперта'})[expertCase?.status]
-   || (r.expertCaseId?'Передано эксперту':'Не запрошено');
+   || (r.expertCaseId?'Передано эксперту':({checking:'Проверяем передачу',pending:'Передача пока не подтверждена'})[pendingExpertTransfers.get(r.id)]||'Не запрошено');
  const filters=[
    ['all','Все замечания',total],
    ['pending','Не рассмотрены',c.pending],
@@ -538,6 +545,56 @@ async function loadFile(file) {if(!file)return;readUploadForm();const docId=stat
  state.upload={...previous,...data,...filled,inferred:guesses,docId,uploadMessage:`${file.name} · ${data.text.trim().length.toLocaleString('ru-RU')} символов. ${data.ocrCount?'Сканы распознаны.':'Оригинал подготовлен.'}`};render();}catch(error){state.fileError={message:error.message,docId};state.upload.uploadId=null;go('file-error');}}
 async function saveDecision(statusValue,reason='') {const x=target();if(!x?.f||isArchived(x.d,x.r))throw Error('Архивный запуск доступен только для чтения.');if(['confirmed','modified'].includes(statusValue))capture($('#decision-form'));const draft=decisionDraft(x);await api(`runs/${x.r.id}/findings/${x.f.id}`,{status:statusValue,revision:draft.revision,explanation:statusValue==='rejected'?reason:draft.explanation,proposal:statusValue==='rejected'?'':draft.proposal,basis:draft.basis,comment:draft.comment||'',factorIds:draft.factorIds},'PUT');clearDraft();await refresh();toast('Решение сохранено');const next=nextPendingIndex(locate(x.r.id).r,x.index);go(next>=0?`run/${x.r.id}/${next}`:`report/${x.r.id}`);}
 async function exportFile(id) {state.exportError='';try{const response=await fetch(`/api/runs/${id}/report.docx`);if(!response.ok){const body=await response.json();throw Error(body.error||'Повторите формирование файла.');}if(!response.headers.get('content-type')?.includes('wordprocessingml'))throw Error('Сервер не вернул документ Word. Повторите попытку.');const blob=await response.blob();if(!blob.size)throw Error('Получен пустой файл. Повторите попытку.');if(state.exportFile)URL.revokeObjectURL(state.exportFile.url);const encodedName=response.headers.get('content-disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];if(!encodedName)throw Error('Сервер не вернул имя отчёта. Повторите попытку.');const name=decodeURIComponent(encodedName);state.exportFile={id,url:URL.createObjectURL(blob),name};go('export-ready/'+id);}catch(error){state.exportError=error.message;state.exportErrorRun=id;render();}}
+function confirmExpertTransfer(runId, caseId) {
+ pendingExpertTransfers.delete(runId);
+ const run=locate(runId)?.r;
+ if(run)run.expertCaseId=caseId;
+}
+
+async function checkExpertTransfer(runId, delays=[0]) {
+ const token=currentToken(), accountId=state.account?.id;
+ pendingExpertTransfers.set(runId,'checking');
+ render();
+ for(const delay of delays){
+   if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+   if(state.account?.id!==accountId)break;
+   try{await refreshExpertCases();}catch{continue;}
+   if(state.account?.id!==accountId)break;
+   const expertCase=state.expertCases.find(item=>item.runId===runId&&item.role==='official');
+   if(!expertCase)continue;
+   confirmExpertTransfer(runId,expertCase.id);
+   if(currentToken()===token)go('expert-case/'+expertCase.id);
+   return;
+ }
+ pendingExpertTransfers.set(runId,'pending');
+ if(currentToken()===token&&state.account?.id===accountId)render();
+}
+
+async function submitExpertTransfer(payload) {
+ const {runId}=payload, token=currentToken(), accountId=state.account?.id;
+ const closeTransferForm=()=>{
+   if($('#expert-assign-form')?.dataset.run===runId)closeModal();
+ };
+ let result;
+ try{
+   result=await api('expert-cases',payload);
+   if(!result?.id)throw Error('Сервер не вернул номер дела.');
+ }catch(error){
+   if(error.status>=400&&error.status<500&&error.status!==408)throw error;
+   if(state.account?.id!==accountId)return;
+   closeTransferForm();
+   await checkExpertTransfer(runId,[0,2500,5000]);
+   return;
+ }
+ if(state.account?.id!==accountId)return;
+ confirmExpertTransfer(runId,result.id);
+ void refreshExpertCases().catch(()=>{});
+ if(currentToken()!==token)return;
+ closeTransferForm();
+ if(result.token)showExpertInvitation(result);
+ else go('expert-case/'+result.id);
+}
+
 async function refreshExpertCases(){
  const accountId=state.account?.id;
  const {cases}=await api('expert-cases');
@@ -586,12 +643,12 @@ const handlers={
   modal('Какую версию проверить?',`<p>${esc(x.d.name)} · версия ${esc(x.v.number)}</p><p>Принятые замечания не внесены в исходный текст автоматически. Выберите сохранённую версию или добавьте исправленный документ.</p><div class="actions">${A('#rerun/'+x.d.id+'/'+x.v.id,'Проверить сохранённую версию','primary','data-action="report-version"')}${A('#version/'+x.d.id,'Загрузить исправленный документ','','data-action="report-version"')}${A('#version-text/'+x.d.id,'Вставить исправленный текст','','data-action="report-version"')}</div>`);
  },
  'expert-create':async b=>{
- const x=locate(b.dataset.run),experts=state.db.config.experts||[],pending=counts(x.r).pending;
+ const x=locate(b.dataset.run),experts=state.db.config.experts||[];
  if(x.r.findings.some(f=>!['confirmed','modified','rejected'].includes(f.decision?.status)||!hasSavedDecision(f))){toast('Сначала сохраните решение по каждому замечанию.');return;}
  const existing=(state.expertCases||[]).find(c=>c.runId===x.r.id);
  if(existing){go('expert-case/'+existing.id);return;}
  const transferSummary=`<p><strong>${esc(x.d.name)}</strong> · версия документа ${esc(String(x.v.number))} · проверка № ${esc(String(x.r.number||x.r.id))}</p><p>Передаются снимок документа, результаты этой проверки ИИ и сохранённые решения специалиста. Последующие изменения не меняют переданный снимок.</p>`;
- if(state.pilotMode&&!x.r.findings.length){const c=await api('expert-cases',{runId:x.r.id});await refresh();go('expert-case/'+c.id);return;}
+ if(state.pilotMode&&!x.r.findings.length){await submitExpertTransfer({runId:x.r.id});return;}
  if(state.pilotMode){
    modal('Отправить в очередь экспертов',`<form id="expert-assign-form" class="stack" data-run="${x.r.id}">
      ${transferSummary}<p>Дело появится в общей очереди кабинета эксперта.</p>
@@ -601,6 +658,7 @@ const handlers={
    return;
  }
  modal('Запрос независимой экспертизы',`<form id="expert-assign-form" data-run="${x.r.id}" class="stack">${transferSummary}<label class="field"><span>Приглашённый эксперт</span><select name="expertAccountId">${experts.map(e=>`<option value="${esc(e.id)}">${esc(e.displayName)} · ${esc(e.username)}</option>`).join('')}<option value="">Создать персональную ссылку приглашения</option></select></label>${field('comment','Сопроводительный комментарий','',{area:true,max:3000})}<p class="muted">Регистрация аккаунта не подтверждает аккредитацию. Это демонстрация экспертного модуля этапа 3.</p><button class="btn primary" type="submit">Передать эксперту</button></form>`);},
+ 'expert-check-transfer':b=>checkExpertTransfer(b.dataset.run),
  'expert-start':async b=>{try{await api('expert-cases/'+b.dataset.case+'/start',{});}catch(error){if([403,404,409].includes(error.status)){await refresh();throw new Error('Дело уже недоступно. Витрина обновлена.');}throw error;}await refresh();render();},
  'expert-invite':async b=>showExpertInvitation(await api('expert-cases/'+b.dataset.case+'/invite',{})),
  'storage-recover':async()=>{const result=await api('storage/recover',{});await refresh();render();toast('Восстановлено документов: '+result.documents+', проверок: '+result.runs+'. '+result.notice);},
@@ -739,7 +797,7 @@ document.addEventListener('submit',event=>{const form=event.target;if(!form.id.e
  if(form.id==='dashboard-filter-form'){state.dashboardFilter={mode:values.mode,period:values.period,from:values.from,to:values.to};render();}
  if(form.id==='basis-select-form'){const source=state.db.sources.find(s=>s.id===form.dataset.source),quote=values.quote?.trim();if(!source?.verified||!source.active||!quote||!source.text.includes(quote))throw Error('Цитата не найдена в проверенном источнике. Скопируйте точный текст нормы.');state.draft.basis=[source.title,source.revision,source.url,'«'+quote+'»'].join(' · ');state.dirty=true;closeModal();render();}
  if(form.id==='profile-form'){await api('profile',{...values,revision:Number(form.dataset.revision),avatar:state.profileAvatar||'',removeAvatar:values.removeAvatar==='on'},'PUT');state.profileAvatar=null;await refresh();go(state.profileReturn||(state.account.role==='admin'?'methodology':state.account.role==='expert'?'experts':'overview'));state.profileReturn=null;render();toast('Профиль сохранён.');}
- if(form.id==='expert-assign-form'){const c=await api('expert-cases',{runId:form.dataset.run,expertAccountId:values.expertAccountId||undefined,comment:values.comment});closeModal();await refresh();if(c.assigned||c.existing){go('expert-case/'+c.id);if(state.pilotMode)toast('Дело в общей очереди экспертов');}else showExpertInvitation(c);}
+ if(form.id==='expert-assign-form')await submitExpertTransfer({runId:form.dataset.run,expertAccountId:values.expertAccountId||undefined,comment:values.comment});
  if(form.id==='expert-accept-form'){await api('expert-cases/'+form.dataset.case+'/accept',{token:values.token,profile:{name:values.name,registryNumber:values.registryNumber}});history.replaceState(null,'',pathFor('expert-case/'+form.dataset.case));await refresh();render();}
  if(form.id==='expert-draft-form'){try{const result=await api('expert-cases/'+form.dataset.case+'/draft',{text:values.text,revision:Number(form.dataset.revision)},'PUT');form.dataset.revision=String(result.revision);const sign=$('[data-action="expert-sign"]');if(sign)sign.dataset.revision=String(result.revision);if(state.expertCase?.id===form.dataset.case){const draft=state.expertCase.conclusions.at(-1);draft.text=values.text;draft.revision=result.revision;}}catch(error){toast(error.message);return;}clearDraft();await refresh();render();toast('Черновик заключения сохранён.');}
  if(form.id==='expert-message-form'){if(state.dirty){toast('Сначала сохраните черновик заключения.');return;}try{await api('expert-cases/'+form.dataset.case+'/messages',{text:values.text});}catch(error){toast(error.message);return;}await refresh();render();}
